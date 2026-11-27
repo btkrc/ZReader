@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">ZReader</string>
+    <string name="bookshelf">书架</string>
+    <string name="bookshelf_empty">书架上还没有书</string>
 </resources>

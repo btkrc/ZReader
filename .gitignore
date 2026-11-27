@@ -13,3 +13,26 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Build outputs
+**/build/
+*.apk
+*.aab
+
+# Signing keys
+*.jks
+*.keystore
+keystore.properties
+key.properties
+
+# Kotlin cache
+.kotlin/
+
+# 本地环境变量
+.env
+.env.*
+!.env.example
+
+# Android Studio 本机配置及签名构建输出
+/.idea/
+/app/release/

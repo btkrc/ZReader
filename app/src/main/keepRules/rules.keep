@@ -10,3 +10,5 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+# Kotlin 标准库的门面实现依赖包内可见的父类。保留类名和包关系，同时允许优化和删除未用类。
+-keep,allowoptimization,allowshrinking class kotlin.**
