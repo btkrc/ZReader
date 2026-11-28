@@ -1,10 +1,32 @@
 package com.zkryn.reader
 
+import com.zkryn.reader.reader.Chapter
+import com.zkryn.reader.reader.headingRanges
 import com.zkryn.reader.ui.reader.*
 import org.junit.Assert.*
 import org.junit.Test
 
 class PageTypographyTest {
+    @Test fun txtHeadingStartsAtLeftAndWrapsWithoutChangingBodyIndent() {
+        val title = "第一章清风明月山河辽阔"
+        val raw = "$title\n　正文开始。"
+        val headings = headingRanges(listOf(Chapter(title, 0)), 0, raw.length)
+        for (size in 20..26) {
+            val engine = ChineseLayout(ReadingPreferences(size = size, indent = 2),
+                size.toFloat(), 0f, 0f, 0f)
+            for (width in listOf(size * 7, size * 20)) {
+                val rows = engine.plan(raw, false, headings, width).rows
+                val titleRows = rows.dropLast(1)
+                assertEquals(width == size * 7, titleRows.size > 1)
+                assertTrue(titleRows.all { it.runs.first().x == 0f && it.runs.all { run -> run.shape.paint.typeface.isBold } })
+                assertEquals(title, titleRows.flatMap { it.runs }.joinToString("") { it.shape.text })
+                assertEquals(size * 2f, rows.last().runs.first().x, .001f)
+                assertEquals(raw.length, rows.last().end)
+                assertTrue(rows.zipWithNext().all { (a, b) -> a.end == b.start })
+            }
+        }
+    }
+
     @Test fun layoutMatrixAndFiniteFallback() {
         val raw = "　汉字ABC与AV，已有 ABC 空格……“好”，（继续）——𠀀 é 👩‍👩‍👧‍👦 https://example.invalid/" +
             "abcdef".repeat(160) + "\n\n正文末行。"

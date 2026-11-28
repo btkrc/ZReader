@@ -174,7 +174,7 @@ class LongBookBoundaryTest {
                             }
                         }
                         Assert.assertEquals(pageEnd, source.end)
-                        Assert.assertEquals(projectBody(source.text.removeSuffix("\n"), !source.paragraphStart, false).text, shown)
+                        Assert.assertEquals(projectBody(source.text.removeSuffix("\n"), !source.paragraphStart, settings.indent > 0).text, shown)
                         expected = pageEnd
                         val chapterEnd = doc.chapters.binarySearchBy(expected) { it.offset } >= 0
                         val height = body.fetchSemanticsNode().boundsInRoot.height

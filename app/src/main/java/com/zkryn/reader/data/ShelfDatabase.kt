@@ -10,7 +10,10 @@ data class Book(
     val progress: Int = 0,
     @ColumnInfo(defaultValue = "0") val position: Long = 0,
     @ColumnInfo(defaultValue = "'自动'") val encoding: String = "自动",
-    @ColumnInfo(defaultValue = "''") val chapterRule: String = ""
+    @ColumnInfo(defaultValue = "''") val chapterRule: String = "",
+    @ColumnInfo(defaultValue = "'TXT'") val format: String = "TXT",
+    @ColumnInfo(defaultValue = "''") val author: String = "",
+    val coverFile: String? = null
 )
 
 @Dao
@@ -53,12 +56,20 @@ interface BookmarkDao {
     suspend fun remove(bookmark: Bookmark)
 }
 
-@Database(entities = [Book::class, Bookmark::class], version = 3, exportSchema = false)
+@Database(entities = [Book::class, Bookmark::class], version = 4, exportSchema = false)
 abstract class ShelfDatabase : RoomDatabase() {
     companion object {
         fun open(context: android.content.Context): ShelfDatabase =
             Room.databaseBuilder(context, ShelfDatabase::class.java, "shelf.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN format TEXT NOT NULL DEFAULT 'TXT'")
+                db.execSQL("ALTER TABLE books ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE books ADD COLUMN coverFile TEXT")
+            }
+        }
 
         val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {

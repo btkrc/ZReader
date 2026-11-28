@@ -37,6 +37,14 @@ class TxtReaderTest {
         ui.waitUntil(15000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    @Test fun savedIndentOverridesTheNewDefault() = runBlocking {
+        assertEquals(2, ReadingPreferences().indent)
+        for (indent in listOf(0, 1, 4)) {
+            app.saveReadingPreferences(ReadingPreferences(indent = indent))
+            assertEquals(indent, app.readingPreferences().first().indent)
+        }
+    }
+
     @Test fun scrollAcrossChapterAndRestore() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -233,9 +241,11 @@ class TxtReaderTest {
                 }
                 ui.waitUntil(15000) { db.books().find(uri)!!.position > 0 }
                 fun openTool(label: String) {
-                    ui.readerMenu()
-                    ui.onNodeWithText("更多").performClick()
-                    ui.onNodeWithText(label).performClick()
+                    ui.awaitReader()
+                    val click = androidx.compose.ui.semantics.SemanticsActions.OnClick
+                    ui.onNodeWithTag("paged-body").performSemanticsAction(click) { it() }
+                    ui.onNodeWithText("更多").performSemanticsAction(click) { it() }
+                    ui.onNodeWithText(label).performSemanticsAction(click) { it() }
                 }
                 openTool("正文搜索")
                 ui.onNodeWithText("关键词").performTextInput("三色琥珀")
@@ -256,9 +266,13 @@ class TxtReaderTest {
                 ui.onNodeWithText("跳转").performClick()
                 ui.waitUntil(15000) { db.books().find(uri)!!.position == 0L }
                 openTool("书签")
+                ui.waitUntil(15000) { ui.onAllNodes(bookmark).fetchSemanticsNodes().isNotEmpty() }
                 ui.onNode(bookmark).performClick()
                 ui.waitUntil(15000) { db.books().find(uri)!!.position == target }
+                ui.awaitReader()
+                ui.waitUntil(15000) { ui.onAllNodesWithText("书签").fetchSemanticsNodes().isEmpty() }
                 openTool("书签")
+                waitForText("删除")
                 ui.onNodeWithText("删除").performClick()
                 waitForText("还没有书签")
             }

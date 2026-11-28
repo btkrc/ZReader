@@ -18,6 +18,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zkryn.reader.data.Book
@@ -68,7 +71,7 @@ fun BookshelfScreen(model: ShelfModel) {
                         }
                     }
                 }
-                Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !model.busy) { Text("导入 TXT") }
+                Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !model.busy) { Text("导入书籍") }
             }
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (books.isEmpty() && !model.busy) {
@@ -100,6 +103,13 @@ private val coverColors = listOf(Color(0xff37594f), Color(0xff54506b), Color(0xf
 @Composable
 private fun BookTile(entry: ShelfEntry, onClick: () -> Unit, onLongClick: () -> Unit) {
     val book = entry.book
+    val files = LocalContext.current.filesDir
+    val cover by produceState<android.graphics.Bitmap?>(null, book.coverFile) {
+        val name = book.coverFile ?: return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            android.graphics.BitmapFactory.decodeFile(java.io.File(files, name).path)
+        }
+    }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         val clickLabel = if (entry.problem == null) "开始阅读" else "查看书籍状态"
         Column(Modifier.combinedClickable(role = Role.Button, onClickLabel = clickLabel,
@@ -107,13 +117,19 @@ private fun BookTile(entry: ShelfEntry, onClick: () -> Unit, onLongClick: () -> 
             Box(
                 Modifier.fillMaxWidth().aspectRatio(0.72f)
                     .background(coverColors[Math.floorMod(book.uri.hashCode(), coverColors.size)], RoundedCornerShape(8.dp))
-                    .padding(12.dp)
             ) {
-                Text(book.title, color = Color.White, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium)
-                Text("TXT", Modifier.align(Alignment.BottomStart), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                val image = cover
+                if (image != null) Image(image.asImageBitmap(), contentDescription = null,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else Box(Modifier.fillMaxSize().padding(12.dp)) {
+                    Text(book.title, color = Color.White, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium)
+                    Text(book.format, Modifier.align(Alignment.BottomStart), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                }
             }
             Text(book.title, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (book.author.isNotBlank()) Text(book.author, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelMedium)
             Text("已读 ${book.progress}%", style = MaterialTheme.typography.labelMedium)
             entry.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium) }
         }
@@ -130,7 +146,7 @@ private fun BookActions(entry: ShelfEntry, model: ShelfModel, onRead: () -> Unit
         title = { Text(when (action) { "删除" -> "从书架移除？"; "重命名" -> "重命名"; else -> book.title }) },
         text = {
             when (action) {
-                "删除" -> Text("将移除《${book.title}》的书架记录，保留原 TXT 文件。")
+                "删除" -> Text("将移除《${book.title}》的书架记录，保留原文件。")
                 "重命名" -> OutlinedTextField(title, { title = it }, singleLine = true, label = { Text("书架显示名称") })
                 else -> Column {
                     if (entry.problem == null) Button(onClick = {

@@ -6,7 +6,10 @@ import java.nio.CharBuffer
 import java.nio.charset.Charset
 
 data class Chapter(val title: String, val offset: Long, val headingLength: Int = title.length)
-data class Page(val text: String, val start: Long, val end: Long, val paragraphStart: Boolean = true)
+data class Page(
+    val text: String, val start: Long, val end: Long, val paragraphStart: Boolean = true,
+    internal val images: Map<Long, android.graphics.Bitmap> = emptyMap()
+)
 
 interface ReadableText : Closeable {
     val encoding: String

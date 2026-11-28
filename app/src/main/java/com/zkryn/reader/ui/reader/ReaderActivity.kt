@@ -182,7 +182,7 @@ private fun ReaderScreen(model: ReaderModel, back: () -> Unit, setVolume: (((Boo
             }
             }
         }, confirmButton = { TextButton(onClick = { dialog = "" }) { Text("关闭") } },
-            dismissButton = { TextButton(onClick = { dialog = "章节识别" }) { Text("章节识别") } })
+            dismissButton = { if (!model.isEpub) TextButton(onClick = { dialog = "章节识别" }) { Text("章节识别") } })
         "章节识别" -> ChapterRulesDialog(model) { dialog = "目录" }
         "设置" -> ReaderSettings(model, prefs) { dialog = "" }
         "阅读工具", "进度", "搜索", "书签" -> ReaderTools(model, dialog, { dialog = it }, { offset ->
@@ -209,12 +209,16 @@ private fun ColumnScope.PagedText(
     val backwards = previousEnd == page.end
     val edge = if (backwards) page.end else page.start
     var window by remember(page, backwards) { mutableStateOf(page) }
-    var requested by remember(page, backwards) { mutableIntStateOf(page.text.length.coerceAtLeast(360)) }
+    var requested by remember(page, backwards) {
+        mutableIntStateOf(page.text.length.coerceAtLeast(if (model.isEpub) 1024 else 360))
+    }
     val windowHeadings = remember(window, model.chapters) { headingRanges(model.chapters, window.start, window.text.length) }
     val windowContinues = window.end < model.length && model.chapters.binarySearchBy(window.end) { it.offset } < 0
-    val plan = remember(window, engine, extent.width, windowHeadings, windowContinues) {
+    val imageHeight = if (model.isEpub) extent.height else 0
+    val plan = remember(window, engine, extent.width, windowHeadings, windowContinues, imageHeight) {
         if (extent.width == 0) ChineseLayout.Plan(emptyList(), 0f)
-        else engine.plan(window.text, !window.paragraphStart, windowHeadings, extent.width, windowContinues)
+        else engine.plan(window.text, !window.paragraphStart, windowHeadings, extent.width, windowContinues,
+            model.epubDecorations(window.start, window.images), imageHeight)
     }
     val visible = remember(plan, backwards, extent) {
         if (extent.height == 0) window else fitPage(window, plan, backwards, extent.height)
@@ -255,7 +259,8 @@ private fun ColumnScope.PagedText(
             val headings = model.chapters
             try {
                 val counted = model.chapterPageStarts(chapter.start, chapter.end, visible) { chunk, reverse ->
-                    val measured = counter.plan(chunk.text, !chunk.paragraphStart, headingRanges(headings, chunk.start, chunk.text.length), extent.width)
+                    val measured = counter.plan(chunk.text, !chunk.paragraphStart, headingRanges(headings, chunk.start, chunk.text.length), extent.width,
+                        decoration = model.epubDecorations(chunk.start, chunk.images), imageHeight = imageHeight)
                     fitPage(chunk, measured, reverse, extent.height)
                 }
                 chapterCache[chapter] = counted
@@ -326,14 +331,17 @@ private fun ColumnScope.PagedText(
             }) { change, dx -> change.consume(); distance += dx }
         }.padding(horizontal = prefs.horizontalMargin.dp, vertical = prefs.verticalMargin.dp).onSizeChanged { extent = it }) {
         if (ready && extent.width > 0) {
-            val rows = remember(plan, visible, window) {
+            val isEpub = model.isEpub
+            val rows = remember(plan, visible, window, extent.width, isEpub) {
                 val selected = plan.rows.filter { window.start + it.end > visible.start && window.start + it.end <= visible.end }
                 val top = selected.firstOrNull()?.top ?: 0f
                 val shifted = selected.map { it.copy(start = (window.start + it.start - visible.start).toInt(), end = (window.start + it.end - visible.start).toInt(), top = it.top - top, baseline = it.baseline - top, bottom = it.bottom - top) }
-                ChineseLayout.Plan(shifted, shifted.lastOrNull()?.bottom ?: 0f)
+                val pagePlan = ChineseLayout.Plan(shifted, shifted.lastOrNull()?.bottom ?: 0f)
+                if (isEpub) pagePlan.centerEpubImages(extent.width) else pagePlan
             }
             val ordinary = visible.end < model.length && model.chapters.binarySearchBy(visible.end) { it.offset } < 0
-            val extra = rows.bottomSpacing(extent.height, engine.baselineStep, ordinary)
+            val hasImage = isEpub && rows.rows.any { row -> row.runs.any { it.shape.image != null } }
+            val extra = rows.bottomSpacing(extent.height, engine.baselineStep, ordinary && !hasImage)
             if (window.text.isEmpty()) Text("文件为空", color = ink)
             else androidx.compose.foundation.Canvas(Modifier.fillMaxSize().semantics {
                 this[PageRowsKey] = rows.rows
@@ -362,7 +370,7 @@ private fun fitPage(window: Page, plan: ChineseLayout.Plan, backwards: Boolean, 
             if (cut == 0) window.paragraphStart else window.text[cut - 1] == '\n')
     }
     val last = plan.rows.lastOrNull { it.bottom <= height } ?: plan.rows.first()
-    return window.copy(text = window.text.substring(0, last.end), end = window.start + last.end)
+    return Page(window.text.substring(0, last.end), window.start, window.start + last.end, window.paragraphStart)
 }
 
 @Composable
@@ -426,11 +434,13 @@ private fun ReaderSettings(model: ReaderModel, prefs: ReadingPreferences, close:
             PreferenceSlider("左右边距", draft.horizontalMargin, 0..40, model::flushPreferencePreview) { update(draft.copy(horizontalMargin = it), throttled = true) }
             PreferenceSlider("上下边距", draft.verticalMargin, 0..32, model::flushPreferencePreview) { update(draft.copy(verticalMargin = it), throttled = true) }
             PreferenceSlider("首行缩进（字）", draft.indent, 0..4, model::flushPreferencePreview) { update(draft.copy(indent = it), throttled = true) }
-            PreferenceMenu("编码 · " + encoding, TxtDocument.encodings) {
-                encoding = TxtDocument.encodings[it]
-                model.changeEncoding(encoding)
+            if (!model.isEpub) {
+                PreferenceMenu("编码 · " + encoding, TxtDocument.encodings) {
+                    encoding = TxtDocument.encodings[it]
+                    model.changeEncoding(encoding)
+                }
+                Text("当前解码：" + model.detected.ifEmpty { "待识别" })
             }
-            Text("当前解码：" + model.detected.ifEmpty { "待识别" })
         }
     }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
 }

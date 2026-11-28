@@ -19,7 +19,7 @@ internal data class ReadingPreferences(
     val paragraphGap: Int = 0,
     val horizontalMargin: Int = 8,
     val verticalMargin: Int = 8,
-    val indent: Int = 0,
+    val indent: Int = 2,
     val zones: List<TapAction> = listOf(
         TapAction.PREVIOUS, TapAction.NONE, TapAction.NEXT,
         TapAction.PREVIOUS, TapAction.MENU, TapAction.NEXT,

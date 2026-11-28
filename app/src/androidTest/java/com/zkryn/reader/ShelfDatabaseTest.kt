@@ -25,7 +25,7 @@ class ShelfDatabaseTest {
                 legacy.version = 1
             }
             val migrated = Room.databaseBuilder(context, ShelfDatabase::class.java, name)
-                .addMigrations(ShelfDatabase.MIGRATION_1_2, ShelfDatabase.MIGRATION_2_3).build()
+                .addMigrations(ShelfDatabase.MIGRATION_1_2, ShelfDatabase.MIGRATION_2_3, ShelfDatabase.MIGRATION_3_4).build()
             try {
                 assertEquals(Book(uri, "旧书架记录", 17, 42), migrated.books().find(uri))
                 runBlocking {

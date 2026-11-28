@@ -100,7 +100,12 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
     private fun render() {
         val source = pages.joinToString("") { it.text }
         val layout = engine ?: return
-        body.update(layout, source, !pages.first().paragraphStart, headingRanges(headings, pages.first().start, source.length))
+        val start = pages.first().start
+        val images = if (model.isEpub) buildMap {
+            pages.forEach { putAll(it.images) }
+        } else emptyMap()
+        body.update(layout, source, !pages.first().paragraphStart, headingRanges(headings, start, source.length),
+            model.epubDecorations(start, images))
     }
 
     override fun onScrollChanged(x: Int, y: Int, oldX: Int, oldY: Int) {

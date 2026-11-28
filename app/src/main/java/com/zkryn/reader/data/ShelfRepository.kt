@@ -10,7 +10,7 @@ import java.io.IOException
 
 data class ShelfEntry(val book: Book, val problem: String?)
 
-class ShelfRepository(context: Context) {
+class ShelfRepository(private val context: Context) {
     private val resolver = context.contentResolver
     private val database = ShelfDatabase.open(context)
     private val books = database.books()
@@ -49,19 +49,54 @@ class ShelfRepository(context: Context) {
         var firstError = ""
         for (uri in uris) {
             var newGrant = false
+            var newCover: java.io.File? = null
             try {
                 val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { if (it.moveToFirst()) it.getString(0) else null }
                     ?: throw IOException("无法取得文件名")
-                require(name.endsWith(".txt", ignoreCase = true)) { "仅支持 TXT 文件" }
+                val epub = name.endsWith(".epub", ignoreCase = true)
+                require(epub || name.endsWith(".txt", ignoreCase = true)) { "仅支持 TXT 和 EPUB 文件" }
                 readable(uri)
                 val hadGrant = resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
                 resolver.takePersistableUriPermission(uri, read)
                 newGrant = !hadGrant
-                val title = name.dropLast(4).trim().ifBlank { name }
-                val row = books.add(Book(uri.toString(), title, System.currentTimeMillis()))
+                if (books.find(uri.toString()) != null) {
+                    duplicate++
+                    newGrant = false
+                    continue
+                }
+                val title = name.substringBeforeLast('.').trim().ifBlank { name }
+                val book = if (!epub) Book(uri.toString(), title, System.currentTimeMillis()) else {
+                    val input = resolver.openInputStream(uri) ?: throw IOException("无法打开 EPUB")
+                    input.use { stream ->
+                        com.zkryn.reader.reader.EpubArchive.open(stream, context.cacheDir).use { archive ->
+                            val meta = archive.metadata
+                            newCover = meta.cover?.let { path ->
+                                val image = runCatching {
+                                    com.zkryn.reader.reader.decodeEpubImage(archive.bytes(path, 8 * 1024 * 1024), 384)
+                                }.getOrNull()
+                                image?.let {
+                                    val file = java.io.File.createTempFile("cover-", ".jpg", context.filesDir)
+                                    newCover = file
+                                    try {
+                                        file.outputStream().use { out ->
+                                            if (!it.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)) throw IOException("无法保存封面")
+                                        }
+                                    } finally { it.recycle() }
+                                    file
+                                }
+                            }
+                            Book(uri.toString(), meta.title.ifBlank { title }, System.currentTimeMillis(),
+                                format = "EPUB", author = meta.author, coverFile = newCover?.name)
+                        }
+                    }
+                }
+                val row = books.add(book)
                 newGrant = false
-                if (row == -1L) duplicate++ else added++
+                if (row == -1L) duplicate++ else {
+                    newCover = null
+                    added++
+                }
             } catch (error: Exception) {
                 failed++
                 if (firstError.isEmpty()) firstError = when (error) {
@@ -71,6 +106,7 @@ class ShelfRepository(context: Context) {
                 }
             } finally {
                 if (newGrant) release(uri)
+                newCover?.delete()
             }
         }
         return "新增 $added 本，已有 $duplicate 本，失败 $failed 本" +
@@ -92,6 +128,8 @@ class ShelfRepository(context: Context) {
 
     fun remove(book: Book) {
         books.remove(book.uri)
+        book.coverFile?.takeIf { it.matches(Regex("cover-[0-9]+\\.jpg")) }
+            ?.let { java.io.File(context.filesDir, it).delete() }
         release(Uri.parse(book.uri))
     }
 }

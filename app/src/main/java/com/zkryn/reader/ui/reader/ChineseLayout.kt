@@ -9,6 +9,10 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.LruCache
+import android.graphics.Bitmap
+import android.graphics.RectF
+import com.zkryn.reader.reader.EpubDecoration
+import com.zkryn.reader.reader.EpubStyle
 import java.util.Locale
 import kotlin.math.ceil
 
@@ -24,6 +28,7 @@ internal class ChineseLayout(
     }
     private val bold = TextPaint(normal).apply { typeface = Typeface.create(normal.typeface, Typeface.BOLD) }
     private val shapes = LruCache<Pair<String, Boolean>, Shape>(768)
+    private val epubShapes by lazy { LruCache<Triple<String, Boolean, EpubStyle>, Shape>(256) }
     private val mixed = minOf(size / 8, normal.measureText(" "))
     private val em = TextPaint(normal).apply { letterSpacing = 0f }.measureText("中")
     private val indent = em * prefs.indent
@@ -32,7 +37,8 @@ internal class ChineseLayout(
 
     internal data class Shape(
         val text: String, val paint: TextPaint, val layout: StaticLayout?, val advance: Float,
-        val leftSpace: Float, val rightSpace: Float, val above: Float, val below: Float
+        val leftSpace: Float, val rightSpace: Float, val above: Float, val below: Float,
+        val ink: Int? = null, val image: Bitmap? = null
     )
     internal data class UnitRun(val from: Int, val end: Int, val text: String, val shape: Shape, val han: Boolean, val western: Boolean)
     internal data class Placed(val shape: Shape, val x: Float)
@@ -52,7 +58,13 @@ internal class ChineseLayout(
                 for (run in row.runs) {
                     val shape = run.shape
                     val layout = shape.layout
-                    shape.paint.color = color
+                    val image = shape.image
+                    if (image != null) {
+                        canvas.drawBitmap(image, null, RectF(run.x, row.baseline + dy - shape.above,
+                            run.x + shape.advance, row.baseline + dy), shape.paint)
+                        continue
+                    }
+                    shape.paint.color = shape.ink ?: color
                     if (layout == null) {
                         canvas.drawText(shape.text, run.x, row.baseline + dy, shape.paint)
                         continue
@@ -66,10 +78,25 @@ internal class ChineseLayout(
         }
     }
 
-    private fun shape(text: String, heavy: Boolean): Shape {
+    private fun epubPaint(heavy: Boolean, style: EpubStyle): TextPaint {
+        val base = if (heavy || style.bold) bold else normal
+        return TextPaint(base).apply {
+            if (style.font != null || style.italic) {
+                val flags = (if (heavy || style.bold) Typeface.BOLD else Typeface.NORMAL) or
+                    (if (style.italic) Typeface.ITALIC else Typeface.NORMAL)
+                typeface = Typeface.create(style.font ?: normal.typeface, flags)
+            }
+            textSize = size * style.sizeScale
+            isUnderlineText = style.underline
+            isStrikeThruText = style.strike
+        }
+    }
+
+    private fun shape(text: String, heavy: Boolean, style: EpubStyle? = null): Shape {
         val key = text to heavy
-        shapes.get(key)?.let { return it }
-        val paint = if (heavy) bold else normal
+        val styledKey = style?.let { Triple(text, heavy, it) }
+        (if (styledKey == null) shapes.get(key) else epubShapes.get(styledKey))?.let { return it }
+        val paint = if (style != null) epubPaint(heavy, style) else if (heavy) bold else normal
         val singleHan = text.codePointCount(0, text.length) == 1 &&
             Character.UnicodeScript.of(text.codePointAt(0)) == Character.UnicodeScript.HAN
         val layout = if (singleHan) null else {
@@ -85,11 +112,13 @@ internal class ChineseLayout(
         return Shape(text, paint, layout, advance, bounds.left.toFloat().coerceIn(0f, slack),
             (advance - bounds.right).coerceIn(0f, slack),
             maxOf(-metrics.ascent, -(layout?.getLineAscent(0) ?: 0).toFloat(), -bounds.top.toFloat()),
-            maxOf(metrics.descent, (layout?.getLineDescent(0) ?: 0).toFloat(), bounds.bottom.toFloat())
-        ).also { shapes.put(key, it) }
+            maxOf(metrics.descent, (layout?.getLineDescent(0) ?: 0).toFloat(), bounds.bottom.toFloat()),
+            style?.color
+        ).also { if (styledKey == null) shapes.put(key, it) else epubShapes.put(styledKey, it) }
     }
 
-    fun plan(raw: String, continuation: Boolean, headings: List<IntRange>, width: Int, continues: Boolean = false): Plan {
+    fun plan(raw: String, continuation: Boolean, headings: List<IntRange>, width: Int, continues: Boolean = false,
+        decoration: ((Int) -> EpubDecoration?)? = null, imageHeight: Int = width): Plan {
         val projection = projectBody(raw, continuation, prefs.indent > 0)
         val text = projection.text
         val iterator = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(text) }
@@ -101,7 +130,10 @@ internal class ChineseLayout(
             val newline = text.indexOf('\n', p)
             val end = if (newline < 0) text.length else newline
             val paragraphStart = p > 0 || !continuation || raw.indexOf('\n') in 0 until projection.sourceOffset(p)
-            val originFirst = if (paragraphStart) indent.coerceAtMost((width - em).coerceAtLeast(0f)) else 0f
+            val paragraphOffset = projection.sourceOffset(p)
+            val originFirst = if (paragraphStart && headings.none { paragraphOffset in it } &&
+                decoration?.invoke(paragraphOffset)?.image == null)
+                indent.coerceAtMost((width - em).coerceAtLeast(0f)) else 0f
             val units = ArrayList<UnitRun>()
             var i = p
             while (i < end) {
@@ -110,16 +142,25 @@ internal class ChineseLayout(
                 val han = Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN
                 val western = !han && Character.isLetterOrDigit(cp)
                 val heavy = headings.any { projection.sourceOffset(i) in it }
+                val epub = decoration?.invoke(projection.sourceOffset(i))
+                val style = epub?.style
                 if (western && i >= splitWordEnd) {
                     var k = j
                     while (k < end && Character.isLetterOrDigit(text.codePointAt(k)) &&
-                        Character.UnicodeScript.of(text.codePointAt(k)) != Character.UnicodeScript.HAN) k = iterator.following(k)
+                        Character.UnicodeScript.of(text.codePointAt(k)) != Character.UnicodeScript.HAN &&
+                        (decoration == null || decoration(projection.sourceOffset(k))?.style == style)) k = iterator.following(k)
                     // 超宽单词按完整字形簇推进，普通单词保留整词塑形。
                     val available = width - if (i == p) originFirst else 0f
-                    if ((if (heavy) bold else normal).measureText(text, i, k) <= available) j = k else splitWordEnd = k
+                    val paint = if (style != null) epubPaint(heavy, style) else if (heavy) bold else normal
+                    if (paint.measureText(text, i, k) <= available) j = k else splitWordEnd = k
                 } else if (j < end && (cp == 0x2026 || cp == 0x2014) && text.codePointAt(j) == cp) j = iterator.following(j)
                 val token = text.substring(i, j)
-                units.add(UnitRun(i, j, token, shape(token, heavy), han, western))
+                val image = epub?.image
+                val shaped = if (image == null) shape(token, heavy, style) else {
+                    val scale = minOf(1f, width.toFloat() / image.width, imageHeight.coerceAtLeast(1).toFloat() / image.height)
+                    Shape(token, imagePaint, null, image.width * scale, 0f, 0f, image.height * scale, 0f, image = image)
+                }
+                units.add(UnitRun(i, j, token, shaped, han, western))
                 i = j
             }
             var first = 0
@@ -175,4 +216,6 @@ internal class ChineseLayout(
         }
         return Plan(rows, rows.lastOrNull()?.bottom ?: 0f)
     }
+
+    private val imagePaint by lazy { TextPaint(Paint.FILTER_BITMAP_FLAG) }
 }

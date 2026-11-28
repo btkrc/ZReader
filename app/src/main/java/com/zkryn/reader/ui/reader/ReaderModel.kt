@@ -151,6 +151,9 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var detected by mutableStateOf("")
         private set
+    var isEpub by mutableStateOf(false)
+        private set
+    private var epubSavedProgress = 0
     var chapters by mutableStateOf(emptyList<Chapter>())
         private set
     var page by mutableStateOf<Page?>(null)
@@ -179,23 +182,38 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         indexError = null
         val book = withContext(Dispatchers.IO) { db.books().find(source) } ?: error("书架记录不存在")
         title = book.title
+        isEpub = book.format == "EPUB"
+        if (isEpub) epubSavedProgress = book.progress
         val encoding = newChoice ?: book.encoding
         val pattern = newRule ?: book.chapterRule
         var candidate: ReadableText? = null
         try {
             withContext(Dispatchers.IO) {
                 val context = currentCoroutineContext()
-                val globalRules = try {
-                    app.globalChapterRules()
-                } catch (_: IOException) {
-                    emptyList()
+                if (book.format == "EPUB") {
+                    val archive = openEpub(Uri.parse(source)) { context.ensureActive() }
+                    try {
+                        val cache = epubCache(archive)
+                        val epub = EpubText(archive, cache, eager = false) { context.ensureActive() }
+                        candidate = epub
+                        epub.scanUntil(book.position) { context.ensureActive() }
+                    } catch (failure: Throwable) {
+                        if (candidate == null) archive.close()
+                        throw failure
+                    }
+                } else {
+                    val globalRules = try {
+                        app.globalChapterRules()
+                    } catch (_: IOException) {
+                        emptyList()
+                    }
+                    candidate = openText(Uri.parse(source), encoding, pattern, book.position, globalRules) { context.ensureActive() }
                 }
-                candidate = openText(Uri.parse(source), encoding, pattern, book.position, globalRules) { context.ensureActive() }
             }
             val doc = checkNotNull(candidate)
             val first = withContext(Dispatchers.IO) {
-                val result = doc.chapterPage(book.position)
-                val percent = doc.percent(result)
+                val result = doc.readerPage(book.position)
+                val percent = if (doc is EpubText && !doc.complete) book.progress else doc.percent(result)
                 if (result.start != book.position || percent != book.progress ||
                     encoding != book.encoding || pattern != book.chapterRule) {
                     db.books().saveReading(source, result.start, percent, encoding, pattern)
@@ -214,9 +232,110 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
             rule = pattern
             page = first
             if (doc is IndexedText && !doc.complete) finishIndex(doc)
+            if (doc is EpubText) finishEpub(doc)
         } finally {
             candidate?.close()
         }
+    }
+
+    private fun openEpub(uri: Uri, checkpoint: () -> Unit): EpubArchive {
+        val resolver = app.contentResolver
+        val direct = resolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            val stat = android.system.Os.fstat(descriptor.fileDescriptor)
+            if (!android.system.OsConstants.S_ISREG(stat.st_mode)) return@use null
+            val path = File("/proc/self/fd/${descriptor.fd}")
+            val attributes = runCatching { java.nio.file.Files.readAttributes(path.toPath(), "unix:ctime,lastModifiedTime") }
+                .getOrNull()
+            if (attributes?.get("ctime") == null || attributes["lastModifiedTime"] == null) return@use null
+            val identity = listOf(uri, stat.st_dev, stat.st_ino, stat.st_size,
+                attributes["ctime"], attributes["lastModifiedTime"]).joinToString("\u0000")
+            // Android 若无法通过描述符路径建立随机访问，回退为有界复制。
+            try { EpubArchive.openLocal(path, stat.st_size, identity) }
+            catch (_: java.io.FileNotFoundException) { null }
+        }
+        if (direct != null) return direct
+        val stream = resolver.openInputStream(uri) ?: throw IOException("无法打开 EPUB")
+        return stream.use { EpubArchive.open(it, app.cacheDir, checkpoint) }
+    }
+
+    private fun epubCache(archive: EpubArchive): File? {
+        val dir = File(app.cacheDir, "epub-index")
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return null
+        val key = java.security.MessageDigest.getInstance("SHA-256")
+            .digest((archive.sourceKey + "\u0000" + archive.contentKey).encodeToByteArray())
+            .joinToString("") { "%02x".format(it) }
+        return File(dir, "$key.idx")
+    }
+
+    private fun finishEpub(doc: EpubText) {
+        indexing = !doc.complete
+        if (doc.hasCompleteCache) return
+        scan = viewModelScope.launch {
+            try {
+                if (!doc.complete) delay(80)
+                withContext(Dispatchers.IO) {
+                    val context = currentCoroutineContext()
+                    var lastUpdate = android.os.SystemClock.uptimeMillis()
+                    var lastSave = lastUpdate
+                    while (!doc.complete) {
+                        doc.scanNext { context.ensureActive() }
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastUpdate >= 120 || doc.complete) {
+                            withContext(Dispatchers.Main) {
+                                if (document === doc) {
+                                    length = doc.length
+                                    chapters = doc.chapters
+                                }
+                            }
+                            lastUpdate = now
+                        }
+                        if (!doc.complete && now - lastSave >= 1_500) {
+                            saveEpubIndex(doc)
+                            lastSave = now
+                        }
+                        delay(1)
+                    }
+                    saveEpubIndex(doc)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                indexError = "目录扫描失败：" + failure.localizedMessage
+            } finally {
+                if (document === doc) {
+                    length = doc.length
+                    chapters = doc.chapters
+                    indexing = false
+                    if (doc.complete && !busy) saveScroll()
+                }
+            }
+        }
+    }
+
+    private fun saveEpubIndex(doc: EpubText) {
+        try {
+            synchronized(epubCacheLock) {
+                doc.persist()
+                var bytes = 0L
+                File(app.cacheDir, "epub-index").listFiles()?.filter { it.extension == "idx" }
+                    ?.sortedByDescending(File::lastModified)?.forEachIndexed { index, file ->
+                        bytes += file.length()
+                        if (index >= 8 || bytes > 96L * 1024 * 1024) file.delete()
+                    }
+            }
+        } catch (failure: IOException) {
+            android.util.Log.w("EpubIndex", "无法保存 EPUB 正文缓存", failure)
+        }
+    }
+
+    private suspend fun ReadableText.readerPage(offset: Long, backwards: Boolean = false, limit: Int = TxtDocument.PAGE_SIZE): Page {
+        val page = chapterPage(offset, backwards, limit)
+        return if (this is EpubText) prepareImageWindow(page, backwards, limit) else page
+    }
+
+    private suspend fun EpubText.prepareImageWindow(page: Page, backwards: Boolean, limit: Int): Page {
+        val context = currentCoroutineContext()
+        return prepareImages(page, backwards, maxOf(4, limit / 256)) { context.ensureActive() }
     }
 
     private fun openText(uri: Uri, encoding: String, rule: String, offset: Long, globalRules: List<String>, checkpoint: () -> Unit): ReadableText {
@@ -329,7 +448,7 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         prefetch?.result?.cancel()
         prefetch = Prefetch(offset, doc.chapters, viewModelScope.async(Dispatchers.IO) {
             try {
-                doc.chapterPage(offset, limit = paginationSize)
+                doc.readerPage(offset, limit = paginationSize)
             } catch (_: IOException) {
                 null
             }
@@ -341,14 +460,21 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         private set
 
     suspend fun adjacent(offset: Long, backwards: Boolean): Page = withContext(Dispatchers.IO) {
-        checkNotNull(document).page(offset, backwards)
+        val doc = checkNotNull(document)
+        val page = doc.page(offset, backwards)
+        if (doc is EpubText) doc.prepareImageWindow(page, backwards, TxtDocument.PAGE_SIZE) else page
     }
 
     suspend fun paginationWindow(offset: Long, backwards: Boolean, limit: Int): Page =
-        withContext(Dispatchers.IO) { checkNotNull(document).chapterPage(offset, backwards, limit) }
+        withContext(Dispatchers.IO) { checkNotNull(document).readerPage(offset, backwards, limit) }
 
     fun readingPercent(start: Long, end: Long = start): Int =
         document?.percent(Page("", start, end)) ?: 0
+
+    internal fun epubDecorations(start: Long, images: Map<Long, android.graphics.Bitmap>): ((Int) -> EpubDecoration?)? {
+        val epub = document as? EpubText ?: return null
+        return { offset -> epub.decoration(start + offset, images) }
+    }
 
     suspend fun chapterPageStarts(start: Long, end: Long, visible: Page, fit: (Page, Boolean) -> Page): List<Long> =
         withContext(Dispatchers.IO) {
@@ -359,7 +485,7 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
                 var limit = paginationSize
                 while (true) {
                     ensureActive()
-                    val window = doc.chapterPage(position, backwards, limit)
+                    val window = doc.readerPage(position, backwards, limit)
                     val page = fit(window, backwards)
                     val next = if (backwards) page.start else page.end
                     check(if (backwards) next < position else next > position) { "章节分页未向前推进" }
@@ -417,7 +543,8 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         val at = scrollOffset ?: return
         val doc = document ?: return
         val visible = page?.takeIf { !preferences.continuous && it.start == at }
-        val percent = doc.percent(if (renderedEnd != null) Page("", at, renderedEnd) else visible ?: Page("", at, at))
+        val percent = if (doc is EpubText && !doc.complete) epubSavedProgress else
+            doc.percent(if (renderedEnd != null) Page("", at, renderedEnd) else visible ?: Page("", at, at))
         val previous = savedScroll
         val encoding = choice
         val pattern = rule
@@ -432,12 +559,17 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         val pending = prefetch
         prefetch = null
         val next = if (!backwards && !preferences.continuous && pending?.offset == offset &&
-            pending.chapters === doc.chapters) pending.result.await() else {
+            pending.chapters === doc.chapters) try {
+            pending.result.await()
+        } catch (cancel: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } else {
             pending?.result?.cancel()
             null
         }
         val result = next ?: withContext(Dispatchers.IO) {
-            doc.chapterPage(offset, backwards, if (preferences.continuous) TxtDocument.PAGE_SIZE else paginationSize)
+            doc.readerPage(offset, backwards, if (preferences.continuous) TxtDocument.PAGE_SIZE else paginationSize)
         }
         page = result
         scrollOffset = result.start
@@ -468,6 +600,7 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        private val epubCacheLock = Any()
         // 写入队列独立于阅读页面，返回书架时仍会保存最后一笔设置。
         private val preferenceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private var preferenceWrite: Job? = null

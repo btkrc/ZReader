@@ -3,6 +3,7 @@ package com.zkryn.reader.ui.reader
 import android.content.Context
 import android.graphics.Canvas
 import android.view.View
+import com.zkryn.reader.reader.EpubDecoration
 import kotlin.math.ceil
 
 /** 连续滚动只布局当前正文窗口，复用分页的行坐标和绘制路径。 */
@@ -15,13 +16,16 @@ internal class ReadingTextView(context: Context) : View(context) {
     private var raw = ""
     private var continuation = false
     private var headings = emptyList<IntRange>()
+    private var decoration: ((Int) -> EpubDecoration?)? = null
     private var measuredWidth = -1
 
-    fun update(engine: ChineseLayout, source: String, continuation: Boolean, headings: List<IntRange>) {
+    fun update(engine: ChineseLayout, source: String, continuation: Boolean, headings: List<IntRange>,
+        decoration: ((Int) -> EpubDecoration?)?) {
         this.engine = engine
         raw = source
         this.continuation = continuation
         this.headings = headings
+        this.decoration = decoration
         measuredWidth = -1
         contentDescription = source
         requestLayout()
@@ -32,7 +36,9 @@ internal class ReadingTextView(context: Context) : View(context) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val inner = (width - paddingLeft - paddingRight).coerceAtLeast(1)
         if (inner != measuredWidth) {
-            plan = engine?.plan(raw, continuation, headings, inner) ?: ChineseLayout.Plan(emptyList(), 0f)
+            val measured = engine?.plan(raw, continuation, headings, inner, decoration = decoration)
+                ?: ChineseLayout.Plan(emptyList(), 0f)
+            plan = if (decoration != null) measured.centerEpubImages(inner) else measured
             measuredWidth = inner
         }
         setMeasuredDimension(width, ceil(plan.height).toInt() + paddingTop + paddingBottom)
@@ -45,3 +51,12 @@ internal class ReadingTextView(context: Context) : View(context) {
         canvas.restore()
     }
 }
+
+/** 只调整独立图片的绘制原点，复用引擎已计算的大小和占行。 */
+internal fun ChineseLayout.Plan.centerEpubImages(width: Int): ChineseLayout.Plan = copy(rows = rows.map { row ->
+    val run = row.runs.singleOrNull()
+    if (run?.shape?.image == null) row else {
+        val left = ((width - run.shape.advance) / 2f).coerceAtLeast(0f)
+        row.copy(runs = listOf(run.copy(x = left)))
+    }
+})
