@@ -69,8 +69,8 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
     fun configure(value: ReadingPreferences, color: Int, length: Long, chapters: List<Chapter>, settingsAnchor: Long?) {
         available = length
         body.ink = color
-        val layoutPrefs = value.copy(zones = emptyList(), eyeComfort = false, backgroundRgb = null,
-            textRgb = null, volumePages = false)
+        val layoutPrefs = value.copy(zones = emptyList(), backgroundRgb = null,
+            textRgb = null, volumePages = false, keepScreenOn = false)
         val chapterChanged = headings !== chapters &&
             headingRanges(headings, pages.first().start, pages.sumOf { it.text.length }) !=
             headingRanges(chapters, pages.first().start, pages.sumOf { it.text.length })

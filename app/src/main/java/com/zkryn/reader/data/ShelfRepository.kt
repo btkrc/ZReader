@@ -22,6 +22,14 @@ class ShelfRepository(private val context: Context) {
         resolver.openFileDescriptor(uri, "r")?.use { } ?: throw IOException("文件提供方无响应")
     }
 
+    internal fun startupBook(): Book? {
+        val book = books.lastRead() ?: return null
+        val uri = Uri.parse(book.uri)
+        if (resolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) return null
+        readable(uri)
+        return book
+    }
+
     fun list(): List<ShelfEntry> {
         val grants = resolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri }.toSet()
         return books.list().map { book ->
@@ -91,7 +99,7 @@ class ShelfRepository(private val context: Context) {
                         }
                     }
                 }
-                val row = books.add(book)
+                val row = books.addImported(book)
                 newGrant = false
                 if (row == -1L) duplicate++ else {
                     newCover = null

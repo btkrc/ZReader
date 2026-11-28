@@ -13,7 +13,7 @@ internal enum class TapAction(val label: String) {
 internal data class ReadingPreferences(
     val continuous: Boolean = false,
     val family: Int = 0,
-    val size: Int = 19,
+    val size: Int = 22,
     val tracking: Int = 0,
     val lineGap: Int = 8,
     val paragraphGap: Int = 0,
@@ -25,10 +25,10 @@ internal data class ReadingPreferences(
         TapAction.PREVIOUS, TapAction.MENU, TapAction.NEXT,
         TapAction.PREVIOUS, TapAction.NONE, TapAction.NEXT
     ),
-    val eyeComfort: Boolean = false,
     val backgroundRgb: Int? = null,
     val textRgb: Int? = null,
-    val volumePages: Boolean = false
+    val volumePages: Boolean = false,
+    val keepScreenOn: Boolean = true
 ) {
     fun area(x: Float, y: Float): TapAction =
         zones[(y * 3).toInt().coerceIn(0, 2) * 3 + (x * 3).toInt().coerceIn(0, 2)]
@@ -44,6 +44,7 @@ private val eyeKey = booleanPreferencesKey("eye_comfort")
 private val backgroundKey = intPreferencesKey("background_rgb")
 private val textKey = intPreferencesKey("text_rgb")
 private val volumeKey = booleanPreferencesKey("volume_pages")
+private val keepScreenOnKey = booleanPreferencesKey("keep_screen_on")
 
 internal fun Context.readingPreferences() = readingStore.data.map { data ->
     val defaults = ReadingPreferences()
@@ -61,7 +62,7 @@ internal fun Context.readingPreferences() = readingStore.data.map { data ->
                 defaults.zones
             } else it
         } ?: defaults.zones,
-        data[eyeKey] ?: false, data[backgroundKey], data[textKey], data[volumeKey] ?: false)
+        data[backgroundKey], data[textKey], data[volumeKey] ?: false, data[keepScreenOnKey] ?: defaults.keepScreenOn)
 }
 
 internal suspend fun Context.saveReadingPreferences(value: ReadingPreferences) {
@@ -71,8 +72,9 @@ internal suspend fun Context.saveReadingPreferences(value: ReadingPreferences) {
             value.paragraphGap, value.horizontalMargin, value.verticalMargin, value.indent).joinToString(",")
         data[zonesKey] = value.zones.joinToString(",") { it.name }
         data[zonesCustomized] = true
-        data[eyeKey] = value.eyeComfort
+        data.remove(eyeKey)
         data[volumeKey] = value.volumePages
+        data[keepScreenOnKey] = value.keepScreenOn
         if (value.backgroundRgb == null) data.remove(backgroundKey) else data[backgroundKey] = value.backgroundRgb
         if (value.textRgb == null) data.remove(textKey) else data[textKey] = value.textRgb
     }

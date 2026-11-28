@@ -10,11 +10,15 @@ import com.zkryn.reader.data.Bookmark
 import com.zkryn.reader.reader.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import java.io.File
 import java.io.IOException
 
 class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     internal var preferences by mutableStateOf(ReadingPreferences())
+        private set
+    internal var preferencesLoaded by mutableStateOf(false)
         private set
 
     private var pendingStore: ReadingPreferences? = null
@@ -35,9 +39,11 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
                 app.readingPreferences().collect { saved ->
                     if (pendingStore == saved) pendingStore = null
                     if (pendingStore == null) preferences = saved
+                    preferencesLoaded = true
                 }
             } catch (failure: IOException) {
                 error = "无法读取阅读偏好"
+                preferencesLoaded = true
             }
         }
     }
@@ -78,8 +84,8 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         val old = preferences
         val position = settingsAnchor ?: scrollOffset ?: page?.start
         val pagedLayoutChanged = !value.continuous && old.copy(
-            zones = value.zones, eyeComfort = value.eyeComfort, backgroundRgb = value.backgroundRgb,
-            textRgb = value.textRgb, volumePages = value.volumePages
+            zones = value.zones, backgroundRgb = value.backgroundRgb,
+            textRgb = value.textRgb, volumePages = value.volumePages, keepScreenOn = value.keepScreenOn
         ) != value
         pendingStore = value
         previewAnchor = position
@@ -166,6 +172,8 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var error by mutableStateOf<String?>(null)
 
+    private var openedOnShelf = false
+
     fun open(uri: String) {
         if (source.isNotEmpty()) return
         source = uri
@@ -218,8 +226,10 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
                     encoding != book.encoding || pattern != book.chapterRule) {
                     db.books().saveReading(source, result.start, percent, encoding, pattern)
                 }
+                if (!openedOnShelf && result.text.isNotBlank()) db.books().markOpened(source)
                 result
             }
+            if (first.text.isNotBlank()) openedOnShelf = true
             val old = document
             document = doc
             documentRevision++
@@ -509,7 +519,9 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
             starts.toList()
         }
 
-    fun bookmarks() = db.bookmarks().list(source)
+    internal val bookmarks by lazy {
+        db.bookmarks().list(source).stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    }
 
     fun addBookmark() {
         val doc = document ?: return

@@ -18,9 +18,13 @@ import com.zkryn.reader.reader.Chapter
 
 internal data class ReadingChapter(val name: String, val start: Long, val end: Long)
 
-internal fun currentChapter(chapters: List<Chapter>, position: Long, length: Long, title: String): ReadingChapter {
+internal fun currentChapterIndex(chapters: List<Chapter>, position: Long): Int {
     val found = chapters.binarySearchBy(position) { it.offset }
-    val index = if (found >= 0) found else -found - 2
+    return if (found >= 0) found else -found - 2
+}
+
+internal fun currentChapter(chapters: List<Chapter>, position: Long, length: Long, title: String): ReadingChapter {
+    val index = currentChapterIndex(chapters, position)
     val chapter = chapters.getOrNull(index)
     return ReadingChapter(chapter?.title ?: title.ifBlank { "正文" },
         chapter?.offset ?: 0, chapters.getOrNull(index + 1)?.offset ?: length)

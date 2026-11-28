@@ -3,7 +3,9 @@ package com.zkryn.reader.ui.reader
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import android.os.Bundle
+import android.os.Build
 import android.view.KeyEvent
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.platform.LocalDensity
@@ -11,14 +13,18 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.platform.testTag
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.semantics.onClick
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -27,21 +33,24 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.semantics.selected
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zkryn.reader.reader.Page
 import com.zkryn.reader.reader.Chapter
 import com.zkryn.reader.reader.headingRanges
-import com.zkryn.reader.reader.TxtDocument
 import com.zkryn.reader.ui.theme.ZReaderTheme
 
 internal val PageRowsKey = SemanticsPropertyKey<List<ChineseLayout.Row>>("ReadingRows")
@@ -52,6 +61,11 @@ private var SemanticsPropertyReceiver.readingRange by ReadingRangeKey
 class ReaderActivity : ComponentActivity() {
     private val model: ReaderModel by viewModels()
     private var volumeTurn: ((Boolean) -> Unit)? = null
+    private var readerInForeground = false
+
+    internal companion object {
+        const val AUTO_RESUME_EXTRA = "autoResume"
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val turn = volumeTurn
@@ -67,7 +81,20 @@ class ReaderActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
+    private fun updateScreenAwake(keepScreenOn: Boolean) {
+        if (readerInForeground && keepScreenOn) window.addFlags(FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        readerInForeground = true
+        updateScreenAwake(model.preferencesLoaded && model.preferences.keepScreenOn)
+    }
+
     override fun onPause() {
+        readerInForeground = false
+        window.clearFlags(FLAG_KEEP_SCREEN_ON)
         model.saveScroll()
         super.onPause()
     }
@@ -75,14 +102,35 @@ class ReaderActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val uri = intent.getStringExtra("bookUri") ?: return finish()
-        enableEdgeToEdge()
+        enableEdgeToEdge(navigationBarStyle = SystemBarStyle.auto(
+            android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         model.open(uri)
-        setContent { ZReaderTheme { ReaderScreen(model, ::finish) { volumeTurn = it } } }
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        setContent {
+            ZReaderTheme {
+                val keepScreenOn = model.preferencesLoaded && model.preferences.keepScreenOn
+                LaunchedEffect(keepScreenOn) { updateScreenAwake(keepScreenOn) }
+                if (intent.getBooleanExtra(AUTO_RESUME_EXTRA, false)) {
+                    LaunchedEffect(model.busy, model.page, model.error) {
+                        if (!model.busy && (model.page?.text?.isBlank() == true ||
+                            model.page == null && model.error != null)) finish()
+                    }
+                }
+                ReaderScreen(model, ::finish, { status, navigation ->
+                    bars.isAppearanceLightStatusBars = status.luminance() > .179f
+                    bars.isAppearanceLightNavigationBars = navigation.luminance() > .179f
+                }) { volumeTurn = it }
+            }
+        }
     }
 }
 
 @Composable
-private fun ReaderScreen(model: ReaderModel, back: () -> Unit, setVolume: (((Boolean) -> Unit)?) -> Unit) {
+private fun ReaderScreen(
+    model: ReaderModel, back: () -> Unit, updateSystemBars: (Color, Color) -> Unit,
+    setVolume: (((Boolean) -> Unit)?) -> Unit
+) {
     var dialog by rememberSaveable { mutableStateOf("") }
     var menu by rememberSaveable { mutableStateOf(false) }
     BackHandler(menu) { menu = false }
@@ -92,13 +140,15 @@ private fun ReaderScreen(model: ReaderModel, back: () -> Unit, setVolume: (((Boo
     var previousEnd by remember(model.settingsLayoutRevision) { mutableLongStateOf(-1L) }
     val palette = MaterialTheme.colorScheme
     val paper = prefs.backgroundRgb?.let { Color(it or (0xff shl 24)) }
-        ?: if (prefs.eyeComfort) Color(0xffe7eddb) else palette.surface
+        ?: palette.surface
     val ink = prefs.textRgb?.let { Color(it or (0xff shl 24)) }
-        ?: if (prefs.eyeComfort) Color(0xff263329) else palette.onSurface
+        ?: palette.onSurface
     var continuousView by remember { mutableStateOf<ContinuousText?>(null) }
     var pagedTurn by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
     val currentTurn by rememberUpdatedState(pagedTurn)
     SideEffect {
+        val surfacePage = menu || dialog == "设置" || dialog == "章节识别"
+        updateSystemBars(if (surfacePage) palette.surface else paper, if (surfacePage) palette.surface else paper)
         if (prefs.volumePages && dialog.isEmpty() && !menu && page != null) setVolume { forward ->
             if (continuous) continuousView?.turnViewport(forward) else currentTurn?.invoke(forward)
         } else setVolume(null)
@@ -112,85 +162,147 @@ private fun ReaderScreen(model: ReaderModel, back: () -> Unit, setVolume: (((Boo
             showLoading = true
         }
     }
-    Scaffold(containerColor = paper, contentWindowInsets = WindowInsets.safeDrawing) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            Column(Modifier.fillMaxSize()) {
-                if (page == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (!model.busy) TextButton(onClick = { model.rebuild(null, null) }) { Text("重新读取") }
-                    }
-                } else {
-                    val pageHistory = remember(prefs) { linkedMapOf<Long, Long>() }
-                    if (continuous) key(page) {
-                        androidx.compose.ui.viewinterop.AndroidView(
-                            factory = { ContinuousText(it, model, page) { menu = true }.also { view -> continuousView = view } },
-                            update = { it.configure(prefs, ink.toArgb(), model.length, model.chapters, model.previewAnchor) },
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        )
-                        ReaderFooter(model, ink, prefs.horizontalMargin, continuous = true)
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(containerColor = paper, contentWindowInsets = WindowInsets.safeDrawing) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                Column(Modifier.fillMaxSize()) {
+                    if (page == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            if (!model.busy) TextButton(onClick = { model.rebuild(null, null) }) { Text("重新读取") }
+                        }
                     } else {
-                        PagedText(model, page, prefs, pageHistory, previousEnd, { previousEnd = it }, ink,
-                            { action -> pagedTurn = action }, { menu = true }, { dialog = it })
+                        val pageHistory = remember(model.documentRevision, model.settingsLayoutRevision) { linkedMapOf<Long, Long>() }
+                        if (continuous) key(page) {
+                            androidx.compose.ui.viewinterop.AndroidView(
+                                factory = { ContinuousText(it, model, page) { menu = true }.also { view -> continuousView = view } },
+                                update = { it.configure(prefs, ink.toArgb(), model.length, model.chapters, model.previewAnchor) },
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            )
+                            ReaderFooter(model, ink, prefs.horizontalMargin, continuous = true)
+                        } else {
+                            PagedText(model, page, prefs, pageHistory, previousEnd, { previousEnd = it }, ink,
+                                { action -> pagedTurn = action }, { menu = true }, { dialog = it })
+                        }
                     }
                 }
-            }
-            model.error?.let { message ->
-                Surface(Modifier.align(Alignment.TopCenter)) {
-                    Text(message, Modifier.padding(8.dp), color = palette.error)
-                }
-            }
-            if (menu) {
-                Box(Modifier.matchParentSize().clickable(onClickLabel = "关闭阅读菜单") { menu = false })
-                Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(), color = palette.surface) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = back) { Text("返回") }
-                        Text(model.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        TextButton(onClick = { menu = false; dialog = "设置" }, enabled = !model.busy) { Text("设置") }
-                        TextButton(onClick = { menu = false; dialog = "阅读工具" }, enabled = !model.busy && page != null) { Text("更多") }
+                model.error?.let { message ->
+                    Surface(Modifier.align(Alignment.TopCenter)) {
+                        Text(message, Modifier.padding(8.dp), color = palette.error)
                     }
                 }
-                Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = palette.surface) {
-                    Row(horizontalArrangement = Arrangement.SpaceEvenly) {
-                        if (!continuous) TextButton(onClick = { menu = false; pagedTurn?.invoke(false) }) { Text("上一页") }
+                if (showLoading && model.foregroundLoading) {
+                    LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().testTag("reader-loading"),
+                        color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        if (menu) {
+            Box(Modifier.matchParentSize().clickable(onClickLabel = "关闭阅读菜单") { menu = false })
+            Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth().testTag("reader-menu-top"), color = palette.surface) {
+                Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = back) { Text("返回") }
+                    Text(model.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { menu = false; dialog = "阅读工具" }, enabled = !model.busy && page != null) { Text("更多") }
+                }
+            }
+            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().testTag("reader-menu-bottom"), color = palette.surface) {
+                Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
+                    ChapterNavigation(model) { offset, backwards ->
+                        menu = false
+                        previousEnd = if (backwards && !continuous) offset else -1
+                        model.turn(offset, backwards = backwards, indicateLoading = true)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         DirectoryButton(model) { menu = false; dialog = "目录" }
-                        if (!continuous) TextButton(onClick = { menu = false; pagedTurn?.invoke(true) }) { Text("下一页") }
+                        TextButton(onClick = { menu = false; dialog = "排版" }, enabled = !model.busy) { Text("排版") }
+                        TextButton(onClick = { menu = false; dialog = "配色" }, enabled = !model.busy) { Text("配色") }
+                        TextButton(onClick = { menu = false; dialog = "设置" }, enabled = !model.busy) { Text("设置") }
                     }
                 }
             }
-            if (showLoading && model.foregroundLoading) {
-                LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().testTag("reader-loading"),
-                    color = MaterialTheme.colorScheme.primary)
-            }
+        }
+        if (dialog == "设置" || dialog == "章节识别") {
+            ReaderSettings(model, prefs, { dialog = "章节识别" }, { dialog = "" })
         }
     }
     when (dialog) {
         "目录" -> AlertDialog(onDismissRequest = { dialog = "" }, title = { Text("章节目录") }, text = {
             Column {
-            if (model.indexing) Text("正在建立目录，可继续阅读。")
-            model.indexError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (model.chapters.isEmpty() && !model.indexing && model.indexError == null) {
-                Text("没有可用目录")
-            }
-            if (model.chapters.isNotEmpty()) LazyColumn {
-                items(model.chapters, key = { it.offset }) { chapter ->
-                    Text(chapter.title, Modifier.fillMaxWidth().clickable {
-                        previousEnd = -1
-                        model.turn(chapter.offset, indicateLoading = true)
-                        dialog = ""
-                    }.padding(vertical = 12.dp))
+                if (model.indexing) Text("正在建立目录，可继续阅读。")
+                model.indexError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (model.chapters.isEmpty() && !model.indexing && model.indexError == null) {
+                    Text("没有可用目录")
+                }
+                val anchor = remember { model.scrollOffset ?: model.page?.start ?: 0L }
+                val selectedIndex = currentChapterIndex(model.chapters, anchor)
+                val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex.coerceAtLeast(0))
+                LaunchedEffect(selectedIndex) {
+                    if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
+                }
+                if (model.chapters.isNotEmpty()) LazyColumn(state = listState) {
+                    items(model.chapters, key = { it.offset }) { chapter ->
+                        val selected = model.chapters.getOrNull(selectedIndex)?.offset == chapter.offset
+                        val colors = MaterialTheme.colorScheme
+                        Text(chapter.title, Modifier.fillMaxWidth().semantics { this.selected = selected }
+                            .background(if (selected) colors.secondaryContainer else Color.Transparent).clickable {
+                            previousEnd = -1
+                            model.turn(chapter.offset, indicateLoading = true)
+                            dialog = ""
+                        }.padding(horizontal = 12.dp, vertical = 12.dp),
+                            color = if (selected) colors.onSecondaryContainer else colors.onSurface)
+                    }
                 }
             }
-            }
-        }, confirmButton = { TextButton(onClick = { dialog = "" }) { Text("关闭") } },
-            dismissButton = { if (!model.isEpub) TextButton(onClick = { dialog = "章节识别" }) { Text("章节识别") } })
-        "章节识别" -> ChapterRulesDialog(model) { dialog = "目录" }
-        "设置" -> ReaderSettings(model, prefs) { dialog = "" }
-        "阅读工具", "进度", "搜索", "书签" -> ReaderTools(model, dialog, { dialog = it }, { offset ->
-            val fromEnd = !continuous && offset >= model.length
-            previousEnd = if (fromEnd) model.length else -1
-            model.turn(offset, backwards = fromEnd, indicateLoading = true)
+        }, confirmButton = { TextButton(onClick = { dialog = "" }) { Text("关闭") } })
+        "章节识别" -> ChapterRulesDialog(model) { dialog = "设置" }
+        "排版", "配色" -> ReaderQuickSettings(model, prefs, dialog) { dialog = "" }
+        "阅读工具", "搜索", "书签" -> ReaderTools(model, dialog, { dialog = it }, { offset ->
+            previousEnd = -1
+            model.turn(offset, indicateLoading = true)
             dialog = ""
         }) { dialog = "" }
+    }
+}
+
+@Composable
+private fun ChapterNavigation(model: ReaderModel, jump: (Long, Boolean) -> Unit) {
+    val position = model.scrollOffset ?: model.page?.start ?: 0L
+    val chapters = model.chapters
+    val index = currentChapterIndex(chapters, position)
+    val chapter = currentChapter(chapters, position, model.length, model.title)
+    val previous = chapters.getOrNull(index - 1)
+    val next = chapters.getOrNull(index + 1)
+    val ready = !model.busy && model.page != null
+    val canSeek = (index >= 0 || next != null) && (next != null || !model.indexing && model.indexError == null) &&
+        chapter.end > chapter.start
+    val size = chapter.end - chapter.start
+    val initial = if (canSeek) ((position - chapter.start).toDouble() / size).toFloat().coerceIn(0f, 1f) else 0f
+    var fraction by remember(chapter.start, chapter.end, position, canSeek) { mutableFloatStateOf(initial) }
+    val preview = "${(fraction * 100).roundToInt()}%"
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { previous?.let { jump(it.offset, false) } }, enabled = ready && previous != null) {
+            Text("上一章")
+        }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (canSeek) Text(preview, style = MaterialTheme.typography.labelSmall)
+            Slider(fraction, { fraction = it }, enabled = ready && canSeek,
+                onValueChangeFinished = {
+                    if (ready && canSeek && fraction != initial) {
+                        val offset = chapter.start + (fraction.toDouble() * size).roundToLong()
+                        // 从章节结束边界向后取正文，避免落在下一章或只显示尾部换行。
+                        if (offset >= chapter.end - 1) jump(chapter.end, true)
+                        else if (offset != position) jump(offset, false)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("chapter-progress").semantics {
+                    contentDescription = "章节进度"
+                })
+        }
+        TextButton(onClick = { next?.let { jump(it.offset, false) } }, enabled = ready && next != null) {
+            Text("下一章")
+        }
     }
 }
 
@@ -201,7 +313,8 @@ private fun ColumnScope.PagedText(
     ink: Color, setVolumeTurn: ((Boolean) -> Unit) -> Unit, openMenu: () -> Unit, openDialog: (String) -> Unit
 ) {
     val density = LocalDensity.current
-    val layoutPrefs = prefs.copy(zones = emptyList(), eyeComfort = false, backgroundRgb = null, textRgb = null, volumePages = false)
+    val layoutPrefs = prefs.copy(zones = emptyList(), backgroundRgb = null, textRgb = null, volumePages = false,
+        keepScreenOn = false)
     fun createEngine() = with(density) { ChineseLayout(layoutPrefs, prefs.size.sp.toPx(), prefs.tracking.sp.toPx(),
         prefs.lineGap.sp.toPx(), prefs.paragraphGap.sp.toPx()) }
     val engine = remember(layoutPrefs, density) { createEngine() }
@@ -372,102 +485,3 @@ private fun fitPage(window: Page, plan: ChineseLayout.Plan, backwards: Boolean, 
     val last = plan.rows.lastOrNull { it.bottom <= height } ?: plan.rows.first()
     return Page(window.text.substring(0, last.end), window.start, window.start + last.end, window.paragraphStart)
 }
-
-@Composable
-private fun ReaderSettings(model: ReaderModel, prefs: ReadingPreferences, close: () -> Unit) {
-    var draft by remember { mutableStateOf(prefs) }
-    var encoding by rememberSaveable { mutableStateOf(model.choice) }
-    var showZones by remember { mutableStateOf(false) }
-    var background by remember { mutableStateOf(prefs.backgroundRgb.rgbInput()) }
-    var textColor by remember { mutableStateOf(prefs.textRgb.rgbInput()) }
-    DisposableEffect(model) {
-        model.beginSettings()
-        onDispose { model.endSettings() }
-    }
-    fun update(value: ReadingPreferences, throttled: Boolean = false) {
-        draft = value
-        model.updatePreferences(value, throttled)
-    }
-    AlertDialog(onDismissRequest = close, title = { Text("阅读设置") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            TextButton(onClick = { update(draft.copy(continuous = !draft.continuous)) }) {
-                Text(if (draft.continuous) "阅读方式：连续滚动" else "阅读方式：点击翻页")
-            }
-            TextButton(onClick = { showZones = !showZones }) { Text("九宫格点击区域") }
-            if (showZones) repeat(3) { row ->
-                Row {
-                    repeat(3) { column ->
-                        val index = row * 3 + column
-                        PreferenceMenu(draft.zones[index].label, TapAction.entries.map { it.label }, Modifier.weight(1f).testTag("tap-zone-$index")) {
-                            update(draft.copy(zones = draft.zones.toMutableList().apply { this[index] = TapAction.entries[it] }))
-                        }
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("护眼模式", Modifier.weight(1f))
-                Switch(draft.eyeComfort, { update(draft.copy(eyeComfort = it)) })
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("音量键翻页", Modifier.weight(1f))
-                Switch(draft.volumePages, { update(draft.copy(volumePages = it)) })
-            }
-            OutlinedTextField(background, {
-                background = it
-                val color = it.parseRgb()
-                if (it.isBlank() || color != null) update(draft.copy(backgroundRgb = color))
-            }, label = { Text("背景颜色（十六进制）") },
-                placeholder = { Text("例如 #F5ECD9") }, singleLine = true,
-                isError = background.isNotBlank() && background.parseRgb() == null)
-            OutlinedTextField(textColor, {
-                textColor = it
-                val color = it.parseRgb()
-                if (it.isBlank() || color != null) update(draft.copy(textRgb = color))
-            }, label = { Text("文字颜色（十六进制）") },
-                placeholder = { Text("例如 #202020") }, singleLine = true,
-                isError = textColor.isNotBlank() && textColor.parseRgb() == null)
-            PreferenceMenu("字体 · " + fontNames[draft.family], fontNames) { update(draft.copy(family = it)) }
-            PreferenceSlider("字号", draft.size, 14..36, model::flushPreferencePreview) { update(draft.copy(size = it), throttled = true) }
-            PreferenceSlider("字距", draft.tracking, 0..6, model::flushPreferencePreview) { update(draft.copy(tracking = it), throttled = true) }
-            PreferenceSlider("附加行距", draft.lineGap, 0..24, model::flushPreferencePreview) { update(draft.copy(lineGap = it), throttled = true) }
-            PreferenceSlider("段距", draft.paragraphGap, 0..24, model::flushPreferencePreview) { update(draft.copy(paragraphGap = it), throttled = true) }
-            PreferenceSlider("左右边距", draft.horizontalMargin, 0..40, model::flushPreferencePreview) { update(draft.copy(horizontalMargin = it), throttled = true) }
-            PreferenceSlider("上下边距", draft.verticalMargin, 0..32, model::flushPreferencePreview) { update(draft.copy(verticalMargin = it), throttled = true) }
-            PreferenceSlider("首行缩进（字）", draft.indent, 0..4, model::flushPreferencePreview) { update(draft.copy(indent = it), throttled = true) }
-            if (!model.isEpub) {
-                PreferenceMenu("编码 · " + encoding, TxtDocument.encodings) {
-                    encoding = TxtDocument.encodings[it]
-                    model.changeEncoding(encoding)
-                }
-                Text("当前解码：" + model.detected.ifEmpty { "待识别" })
-            }
-        }
-    }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
-}
-
-@Composable
-private fun PreferenceMenu(label: String, values: List<String>, modifier: Modifier = Modifier, select: (Int) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(modifier) {
-        TextButton(onClick = { expanded = true }) { Text(label) }
-        DropdownMenu(expanded, { expanded = false }) {
-            values.forEachIndexed { index, value ->
-                DropdownMenuItem({ Text(value) }, { select(index); expanded = false }, modifier = Modifier.testTag("preference-option-$index"))
-            }
-        }
-    }
-}
-
-@Composable
-private fun PreferenceSlider(label: String, value: Int, range: IntRange, finish: () -> Unit, change: (Int) -> Unit) {
-    Text("$label　$value")
-    Slider(value.toFloat(), { change(kotlin.math.round(it).toInt()) },
-        valueRange = range.first.toFloat()..range.last.toFloat(), steps = range.last - range.first - 1,
-        onValueChangeFinished = finish,
-        modifier = Modifier.testTag(label))
-}
-
-private fun Int?.rgbInput(): String = this?.let { "#" + it.toString(16).padStart(6, '0').uppercase() }.orEmpty()
-private fun String.parseRgb(): Int? = trim().removePrefix("#").takeIf { it.length == 6 && it.all { digit ->
-    digit in '0'..'9' || digit.lowercaseChar() in 'a'..'f'
-} }?.toIntOrNull(16)

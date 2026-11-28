@@ -103,6 +103,10 @@ class TxtReaderTest {
         val intent = Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)
         try {
             val text = (0..500).joinToString("\n") { "正文第${it}段，测试（禁则）、字距与缩进。" }
+            val customized = ReadingPreferences(family = 3, size = 19, tracking = 2, lineGap = 12,
+                paragraphGap = 5, horizontalMargin = 14, verticalMargin = 10, indent = 1,
+                backgroundRgb = 0xddc090, textRgb = 0x3e3422, volumePages = true)
+            runBlocking { app.saveReadingPreferences(customized) }
             file.writeText(text)
             db.books().add(Book(uri, "排版恢复", 0))
             ActivityScenario.launch<ReaderActivity>(intent).use {
@@ -122,6 +126,9 @@ class TxtReaderTest {
                 ui.onNode(hasAnyAncestor(hasTestTag("tap-zone-0")) and hasClickAction()).performClick()
                 ui.onNodeWithTag("preference-option-5").performClick()
                 assertEquals(offset, db.books().find(uri)!!.position)
+                ui.onNodeWithText("关闭").performClick()
+                ui.readerMenu()
+                ui.onNodeWithText("排版").performClick()
                 ui.onNodeWithText("应用").assertDoesNotExist()
                 for (size in listOf(22f, 26f, 28f)) {
                     ui.onNodeWithTag("字号").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(size) }
@@ -141,13 +148,31 @@ class TxtReaderTest {
                 ActivityScenario.launch<ReaderActivity>(intent).use {
                     ui.awaitReader()
                     ui.readerMenu()
-                    ui.onNodeWithText("设置").performClick()
+                    ui.onNodeWithText("排版").performClick()
                     waitForText("字号　28")
+                    ui.onNodeWithText("恢复默认").performClick()
+                    ui.onNodeWithText("取消").performClick()
+                    waitForText("字号　28")
+                    assertEquals(28, runBlocking { app.readingPreferences().first().size })
+
+                    ui.onNodeWithText("恢复默认").performClick()
+                    ui.onNodeWithText("恢复").performClick()
+                    waitForText("字号　22")
+                    ui.waitUntil(10000) {
+                        val saved = runBlocking { app.readingPreferences().first() }
+                        saved == ReadingPreferences(zones = saved.zones, backgroundRgb = customized.backgroundRgb,
+                            textRgb = customized.textRgb, volumePages = true)
+                    }
+                    assertEquals(offset, db.books().find(uri)!!.position)
+                    ui.onNodeWithText("关闭").performClick()
+                    ui.waitUntil(15000) { ui.onAllNodes(hasAnyAncestor(hasTestTag("paged-body")) and
+                        hasText(projectBody(prefix, true, false).text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+                    assertEquals(offset, db.books().find(uri)!!.position)
                 }
             }
             val saved = runBlocking { app.readingPreferences().first() }
-            assertEquals(28, saved.size)
-            assertEquals(8, saved.paragraphGap)
+            assertEquals(22, saved.size)
+            assertEquals(0, saved.paragraphGap)
             assertEquals(2, saved.indent)
             assertEquals("无操作", saved.zones.first().label)
         } finally {
@@ -185,6 +210,10 @@ class TxtReaderTest {
                 ui.readerMenu()
                 ui.onNodeWithText("设置").assertIsDisplayed()
                 ui.onNodeWithText("目录").assertIsDisplayed()
+                val topMenu = ui.onNodeWithTag("reader-menu-top").fetchSemanticsNode().boundsInRoot
+                val bottomMenu = ui.onNodeWithTag("reader-menu-bottom").fetchSemanticsNode().boundsInRoot
+                assertEquals(0f, topMenu.top, 1f)
+                assertTrue(topMenu.top < coveredBounds.top && bottomMenu.bottom > coveredBounds.bottom)
                 assertEquals(coveredBounds, body.fetchSemanticsNode().boundsInRoot)
                 assertEquals(coveredRange, body.fetchSemanticsNode().config[com.zkryn.reader.ui.reader.ReadingRangeKey])
                 assertEquals(first, visible())
@@ -220,11 +249,11 @@ class TxtReaderTest {
         val file = File.createTempFile("reading-tools-", ".txt", context.cacheDir)
         val uri = Uri.fromFile(file).toString()
         val db = ShelfDatabase.open(context)
-        val text = "山风吹来。".repeat(500) + "\n三色琥珀\n" + "江水东流。".repeat(500)
+        val text = "第一章 山风\n" + "山风吹来。".repeat(500) + "\n第二章 江水\n三色琥珀\n" + "江水东流。".repeat(500)
         val target = text.indexOf("三色琥珀").toLong()
         try {
             runBlocking {
-                val prefs = ReadingPreferences(eyeComfort = true, backgroundRgb = 0xefdcb0,
+                val prefs = ReadingPreferences(backgroundRgb = 0xefdcb0,
                     textRgb = 0x203025, volumePages = true)
                 context.saveReadingPreferences(prefs)
                 assertEquals(prefs, context.readingPreferences().first())
@@ -245,7 +274,9 @@ class TxtReaderTest {
                     val click = androidx.compose.ui.semantics.SemanticsActions.OnClick
                     ui.onNodeWithTag("paged-body").performSemanticsAction(click) { it() }
                     ui.onNodeWithText("更多").performSemanticsAction(click) { it() }
-                    ui.onNodeWithText(label).performSemanticsAction(click) { it() }
+                    waitForText("阅读工具")
+                    ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog())).performSemanticsAction(click) { it() }
+                    waitForText(if (label == "书签") "添加当前位置" else label)
                 }
                 openTool("正文搜索")
                 ui.onNodeWithText("关键词").performTextInput("三色琥珀")
@@ -256,14 +287,15 @@ class TxtReaderTest {
                 ui.onNode(result).performClick()
                 ui.waitUntil(15000) { db.books().find(uri)!!.position == target }
                 openTool("书签")
-                ui.onNodeWithText("添加当前位置").performClick()
-                val bookmark = hasText("三色琥珀", substring = true) and hasClickAction()
+                ui.onNodeWithText("添加当前位置")
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() }
+                val bookmark = hasText("三色琥珀", substring = true) and hasClickAction() and hasAnyAncestor(isDialog())
+                ui.waitUntil(15000) { runBlocking { db.bookmarks().list(uri).first().any { it.position == target } } }
                 ui.waitUntil(15000) { ui.onAllNodes(bookmark).fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithText("关闭").performClick()
-                openTool("跳转进度")
-                ui.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.SetProgress))
-                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(0f) }
-                ui.onNodeWithText("跳转").performClick()
+                ui.awaitReader()
+                ui.readerMenu()
+                ui.onNodeWithText("上一章").performClick()
                 ui.waitUntil(15000) { db.books().find(uri)!!.position == 0L }
                 openTool("书签")
                 ui.waitUntil(15000) { ui.onAllNodes(bookmark).fetchSemanticsNodes().isNotEmpty() }
@@ -272,8 +304,10 @@ class TxtReaderTest {
                 ui.awaitReader()
                 ui.waitUntil(15000) { ui.onAllNodesWithText("书签").fetchSemanticsNodes().isEmpty() }
                 openTool("书签")
-                waitForText("删除")
-                ui.onNodeWithText("删除").performClick()
+                assertTrue(runBlocking { db.bookmarks().list(uri).first().any { it.position == target } })
+                val deleteBookmark = hasText("删除") and hasClickAction() and hasAnyAncestor(isDialog())
+                ui.waitUntil(15000) { ui.onAllNodes(deleteBookmark).fetchSemanticsNodes().isNotEmpty() }
+                ui.onNode(deleteBookmark).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() }
                 waitForText("还没有书签")
             }
         } finally {

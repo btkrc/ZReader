@@ -10,7 +10,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.zkryn.reader.reader.SearchBatch
 import kotlinx.coroutines.CancellationException
-import kotlin.math.roundToInt
 
 @Composable
 internal fun ReaderTools(model: ReaderModel, dialog: String, open: (String) -> Unit,
@@ -18,32 +17,13 @@ internal fun ReaderTools(model: ReaderModel, dialog: String, open: (String) -> U
     when (dialog) {
         "阅读工具" -> AlertDialog(onDismissRequest = close, title = { Text("阅读工具") }, text = {
             Column {
-                TextButton(onClick = { open("进度") }) { Text("跳转进度") }
                 TextButton(onClick = { open("搜索") }) { Text("正文搜索") }
                 TextButton(onClick = { open("书签") }) { Text("书签") }
             }
         }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
-        "进度" -> {
-            var percent by remember {
-                mutableFloatStateOf((100.0 * (model.scrollOffset ?: model.page?.start ?: 0) /
-                    model.length.coerceAtLeast(1)).toFloat().coerceIn(0f, 100f))
-            }
-            AlertDialog(onDismissRequest = close, title = { Text("跳转进度") }, text = {
-                Column {
-                    if (model.indexing) Text("等目录建立后即可跳转全书进度。")
-                    Text("${percent.roundToInt()}%")
-                    Slider(percent, { percent = it }, valueRange = 0f..100f,
-                        enabled = !model.indexing && model.length > 0)
-                }
-            }, confirmButton = {
-                TextButton(enabled = !model.indexing && model.length > 0, onClick = {
-                    jump((model.length * percent.toDouble() / 100).toLong())
-                }) { Text("跳转") }
-            }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
-        }
         "搜索" -> SearchDialog(model, jump, close)
         "书签" -> {
-            val bookmarks by remember(model) { model.bookmarks() }.collectAsState(emptyList())
+            val bookmarks by model.bookmarks.collectAsState()
             AlertDialog(onDismissRequest = close, title = { Text("书签") }, text = {
                 if (bookmarks.isEmpty()) Text("还没有书签")
                 else LazyColumn {

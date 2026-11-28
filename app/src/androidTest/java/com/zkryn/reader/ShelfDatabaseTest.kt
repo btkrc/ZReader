@@ -12,6 +12,45 @@ import org.junit.Test
 import java.util.UUID
 
 class ShelfDatabaseTest {
+    @Test fun recentOrderChangesOnlyOnImportAndOpen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "recent-${UUID.randomUUID()}.db"
+        val first = Book("content://books/first", "第一本", 17)
+        val second = Book("content://books/second", "第二本", 17)
+        val third = Book("content://books/third", "第三本", 17)
+        fun withDatabase(block: (ShelfDatabase) -> Unit) {
+            val db = Room.databaseBuilder(context, ShelfDatabase::class.java, name).build()
+            try {
+                block(db)
+            } finally {
+                db.close()
+            }
+        }
+        try {
+            withDatabase { db ->
+                val dao = db.books()
+                for (book in listOf(first, second, third)) dao.addImported(book)
+                assertEquals(listOf(third.uri, second.uri, first.uri), dao.list().map { it.uri })
+                assertNull(dao.lastRead())
+                dao.markOpened(first.uri)
+                dao.saveReading(second.uri, 123, 12, "自动", "")
+                dao.rename(third.uri, "调整书名")
+                assertEquals(-1L, dao.addImported(second))
+            }
+            withDatabase { db ->
+                assertEquals(listOf(first.uri, third.uri, second.uri), db.books().list().map { it.uri })
+                assertEquals(123L, db.books().find(second.uri)?.position)
+                assertEquals(first.uri, db.books().lastRead()?.uri)
+                assertEquals(0L, db.books().lastRead()?.position)
+                db.books().markOpened(third.uri)
+                db.books().remove(third.uri)
+                assertNull(db.books().lastRead())
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
     @Test
     fun migrationPreservesVersionOneBooks() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -25,9 +64,11 @@ class ShelfDatabaseTest {
                 legacy.version = 1
             }
             val migrated = Room.databaseBuilder(context, ShelfDatabase::class.java, name)
-                .addMigrations(ShelfDatabase.MIGRATION_1_2, ShelfDatabase.MIGRATION_2_3, ShelfDatabase.MIGRATION_3_4).build()
+                .addMigrations(ShelfDatabase.MIGRATION_1_2, ShelfDatabase.MIGRATION_2_3,
+                    ShelfDatabase.MIGRATION_3_4, ShelfDatabase.MIGRATION_4_5, ShelfDatabase.MIGRATION_5_6).build()
             try {
-                assertEquals(Book(uri, "旧书架记录", 17, 42), migrated.books().find(uri))
+                assertEquals(Book(uri, "旧书架记录", 17, 42, shelfOrder = 17), migrated.books().find(uri))
+                assertEquals(uri, migrated.books().lastRead()?.uri)
                 runBlocking {
                     val bookmark = Bookmark(uri, 60, "测试正文")
                     migrated.bookmarks().add(bookmark)

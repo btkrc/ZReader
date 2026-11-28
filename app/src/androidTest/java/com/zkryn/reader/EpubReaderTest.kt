@@ -309,9 +309,13 @@ class EpubReaderTest {
                 assertTrue(rows.any { row -> row.runs.any { it.shape.paint.typeface.isItalic } })
                 ui.readerMenu()
                 ui.onNodeWithText("目录").performClick()
+                ui.onNode(hasText("第一章") and isSelected()).assertIsDisplayed()
                 ui.onAllNodesWithText("第二章").filterToOne(hasClickAction()).performClick()
                 ui.awaitReader()
                 ui.waitUntil(15000) { db.books().find(uri)!!.position > 0 }
+                ui.readerMenu()
+                ui.onNodeWithText("目录").performClick()
+                ui.onNode(hasText("第二章") and isSelected()).assertIsDisplayed()
             }
             val saved = db.books().find(uri)!!.position
             runBlocking { app.saveReadingPreferences(ReadingPreferences(continuous = true)) }
