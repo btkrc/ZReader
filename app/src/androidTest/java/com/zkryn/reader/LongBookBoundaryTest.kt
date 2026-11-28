@@ -7,7 +7,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ScrollView
-import android.widget.TextView
+import com.zkryn.reader.ui.reader.ReadingTextView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.zkryn.reader.data.Book
 import com.zkryn.reader.data.ShelfDatabase
 import com.zkryn.reader.reader.IndexedText
+import com.zkryn.reader.reader.chapterPage
 import com.zkryn.reader.ui.reader.ReaderActivity
 import com.zkryn.reader.ui.reader.ReadingRangeKey
 import com.zkryn.reader.ui.reader.projectBody
@@ -78,11 +79,13 @@ class LongBookBoundaryTest {
                                     scrollView(activity.window.decorView)?.let { scroll ->
                                         if (scrollHeight == null) scrollHeight = scroll.height
                                         Assert.assertEquals(scrollHeight, scroll.height)
-                                        val body = scroll.getChildAt(0) as TextView
-                                        val lines = body.layout ?: return@let
-                                        val top = lines.getLineStart(lines.getLineForVertical(scroll.scrollY))
-                                        val end = lines.getLineEnd(lines.getLineForVertical(scroll.scrollY + scroll.height))
-                                        visible = body.text.subSequence(top, end).toString().replace("\u2060", "").contains(chapter.title)
+                                        val body = scroll.getChildAt(0) as ReadingTextView
+                                        val plan = body.plan
+                                        if (plan.rows.isEmpty()) return@let
+                                        val y = (scroll.scrollY - body.paddingTop).toFloat()
+                                        val top = plan.rows[plan.lineAt(y)].start
+                                        val end = plan.rows[plan.lineAt(y + scroll.height)].end
+                                        visible = body.contentDescription.subSequence(top, end).contains(chapter.title)
                                         if (!visible) scroll.scrollBy(0, scroll.height / 2)
                                     }
                                 }
@@ -138,6 +141,17 @@ class LongBookBoundaryTest {
                     var expected = initial
                     var fullPages = 0
                     var bodyHeight: Float? = null
+                    var maxTailRatio = 0f
+                    var maxExtraRatio = 0f
+                    var capLimited = 0
+                    val settings = ReadingPreferences()
+                    val metrics = context.resources.displayMetrics
+                    fun sp(value: Int) = android.util.TypedValue.applyDimension(
+                        android.util.TypedValue.COMPLEX_UNIT_SP, value.toFloat(), metrics
+                    )
+                    val engine = com.zkryn.reader.ui.reader.ChineseLayout(
+                        settings, sp(settings.size), sp(settings.tracking), sp(settings.lineGap), sp(settings.paragraphGap)
+                    )
                     repeat(35) { index ->
                         ui.waitUntil(30000) {
                             ui.onNodeWithTag("reader-loading").assertDoesNotExist()
@@ -148,18 +162,17 @@ class LongBookBoundaryTest {
                         val actualStart = range.first
                         val pageEnd = range.last + 1
                         Assert.assertEquals("第${index + 1}页正文偏移", expected, actualStart)
-                        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-                        text.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
-                        val layout = layouts.single()
-                        val shown = layout.layoutInput.text.text
-                        for (line in 1 until layout.lineCount) {
-                            val at = layout.getLineStart(line)
-                            if (shown.getOrNull(at - 1) != '\n') {
-                                val first = shown.drop(at).firstOrNull { it != '\u2060' }
-                                Assert.assertTrue("第${index + 1}页出现标点孤行", first == null || first !in "，。！？：；、）】》”")
+                        val node = text.fetchSemanticsNode()
+                        val rows = node.config[com.zkryn.reader.ui.reader.PageRowsKey]
+                        val extra = node.config[com.zkryn.reader.ui.reader.PageLineGapKey]
+                        val drawnHeight = rows.last().bottom + rows.lastIndex * extra
+                        val shown = node.config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+                        val source = doc.page(actualStart, limit = (pageEnd - actualStart).toInt())
+                        for (row in rows.drop(1)) {
+                            if (source.text.getOrNull(row.start - 1) != '\n') {
+                                Assert.assertFalse(source.text[row.start] in "，。！？：；、）】》”")
                             }
                         }
-                        val source = doc.page(actualStart, limit = (pageEnd - actualStart).toInt())
                         Assert.assertEquals(pageEnd, source.end)
                         Assert.assertEquals(projectBody(source.text.removeSuffix("\n"), !source.paragraphStart, false).text, shown)
                         expected = pageEnd
@@ -167,16 +180,33 @@ class LongBookBoundaryTest {
                         val height = body.fetchSemanticsNode().boundsInRoot.height
                         if (bodyHeight == null) bodyHeight = height
                         Assert.assertEquals(bodyHeight, height)
-                        Assert.assertTrue("第${index + 1}页正文超出显示区", layout.size.height <= height + 1)
+                        val usable = node.boundsInRoot.height
+                        Assert.assertTrue("第${index + 1}页正文超出显示区", drawnHeight <= usable + 1)
                         if (!chapterEnd) {
-                            Assert.assertTrue("第${index + 1}页留白过大，正文 ${layout.size.height}px / ${height}px",
-                                layout.size.height >= height * .75f)
+                            Assert.assertTrue("第${index + 1}页留白过大，正文 ${drawnHeight}px / ${height}px",
+                                drawnHeight >= height * .75f)
                             fullPages++
+                            val window = doc.chapterPage(actualStart, limit = (pageEnd - actualStart).toInt() + 512)
+                            val headings = com.zkryn.reader.reader.headingRanges(doc.chapters, window.start, window.text.length)
+                            val lookahead = engine.plan(window.text, !window.paragraphStart, headings, node.boundsInRoot.width.toInt())
+                            val nextRow = lookahead.rows.first { window.start + it.end > pageEnd }
+                            Assert.assertTrue("第${index + 1}页仍能容纳下一行", nextRow.bottom > usable - 1)
+                            val tail = (usable - drawnHeight).coerceAtLeast(0f) / engine.baselineStep
+                            val ratio = extra / engine.baselineStep
+                            Assert.assertTrue("第${index + 1}页超出 10% 行间上限", ratio <= .1001f)
+                            if (tail > .151f) {
+                                Assert.assertEquals("页尾超出 15% 时应已达到行间上限", .1f, ratio, .001f)
+                                capLimited++
+                            }
+                            maxTailRatio = maxOf(maxTailRatio, tail)
+                            maxExtraRatio = maxOf(maxExtraRatio, ratio)
+                        } else {
+                            Assert.assertEquals(0f, extra, .001f)
                         }
                         ui.readerNext()
                     }
                     Assert.assertTrue("普通正文页数量不足", fullPages >= 30)
-                    android.util.Log.i("TxtBoundary", "连续核对 35 页，普通正文页 $fullPages 页")
+                    android.util.Log.i("TxtBoundary", "连续核对 35 页，普通正文页 $fullPages 页，最大页尾比 $maxTailRatio，最大行间增量比 $maxExtraRatio，上限约束 $capLimited 页")
                 }
             }
         } finally {

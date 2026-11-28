@@ -8,6 +8,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,16 +36,22 @@ internal fun ReaderFooter(
     val percent = remember(offset, end, model.length, model.indexing) { model.readingPercent(offset, end ?: offset) }
     val found = pages.binarySearch(offset)
     val pageNumber = (if (found >= 0) found + 1 else -found - 1).coerceAtLeast(1)
+    val progress = if (model.indexing) "—%" else "${percent}%"
     val numbers = when {
-        continuous -> "${percent}%"
-        pages.isEmpty() -> "—/—  ${percent}%"
-        else -> "${pageNumber}/${pages.size}  ${percent}%"
+        continuous -> progress
+        pages.isEmpty() -> "—/—  $progress"
+        else -> "${pageNumber}/${pages.size}  $progress"
     }
     val color = ink.copy(alpha = ink.alpha * .62f)
-    val style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp)
-    Row(Modifier.fillMaxWidth().padding(horizontal = margin.dp).testTag("reader-footer"),
+    val style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp, platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = true))
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val footerHeight = remember(measurer, density, style) {
+        with(density) { measurer.measure("国阅 Ag 09/100% 🀄", style, maxLines = 1).size.height.toDp() }
+    }
+    Row(Modifier.fillMaxWidth().padding(start = margin.dp, end = margin.dp, bottom = 3.dp).height(footerHeight).testTag("reader-footer"),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(chapter.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, color = color)
+        Text(chapter.name.replace('\n', ' '), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, color = color)
         Text(numbers, Modifier.testTag("reader-footer-numbers"), maxLines = 1, style = style, color = color)
     }
 }

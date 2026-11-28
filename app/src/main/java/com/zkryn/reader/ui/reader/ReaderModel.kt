@@ -350,29 +350,37 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     fun readingPercent(start: Long, end: Long = start): Int =
         document?.percent(Page("", start, end)) ?: 0
 
-    suspend fun chapterPageStarts(start: Long, end: Long, nextOffset: (Page) -> Long): List<Long> =
+    suspend fun chapterPageStarts(start: Long, end: Long, visible: Page, fit: (Page, Boolean) -> Page): List<Long> =
         withContext(Dispatchers.IO) {
             val doc = checkNotNull(document)
-            val starts = ArrayList<Long>()
-            var position = start
-            while (position < end) {
-                ensureActive()
-                starts.add(position)
+            val starts = ArrayDeque<Long>()
+            starts.add(visible.start)
+            suspend fun neighbour(position: Long, backwards: Boolean): Long {
                 var limit = paginationSize
                 while (true) {
                     ensureActive()
-                    val window = doc.chapterPage(position, limit = limit)
-                    val next = nextOffset(window)
-                    check(next > position) { "无法计算章节页码" }
-                    if (next < window.end || next >= end) {
-                        position = next.coerceAtMost(end)
-                        break
-                    }
-                    limit *= 2
+                    val window = doc.chapterPage(position, backwards, limit)
+                    val page = fit(window, backwards)
+                    val next = if (backwards) page.start else page.end
+                    check(if (backwards) next < position else next > position) { "章节分页未向前推进" }
+                    if (backwards && (next > window.start || next <= start) ||
+                        !backwards && (next < window.end || next >= end)) return next
+                    limit = Math.multiplyExact(limit, 2)
                 }
+            }
+            var at = visible.start
+            while (at > start) {
+                at = neighbour(at, true)
+                starts.addFirst(at)
                 yield()
             }
-            starts
+            at = visible.end
+            while (at < end) {
+                starts.addLast(at)
+                at = neighbour(at, false)
+                yield()
+            }
+            starts.toList()
         }
 
     fun bookmarks() = db.bookmarks().list(source)
@@ -490,5 +498,3 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 }
-
-

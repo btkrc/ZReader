@@ -1,16 +1,8 @@
 package com.zkryn.reader.ui.reader
 
 import android.content.Context
-import android.graphics.Typeface
-import android.graphics.Paint
 import android.view.GestureDetector
 import android.view.MotionEvent
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.LeadingMarginSpan
-import android.text.style.LineHeightSpan
-import android.text.style.StyleSpan
-import android.text.style.ScaleXSpan
 import com.zkryn.reader.reader.Chapter
 import com.zkryn.reader.reader.headingRanges
 import android.util.TypedValue
@@ -24,7 +16,8 @@ import kotlin.math.roundToInt
 /** 将相邻正文合并排版，保留首行字符位置，使跨块段落仍能自然换行。 */
 internal class ContinuousText(context: Context, private val model: ReaderModel, first: Page, openMenu: () -> Unit) : ScrollView(context) {
     private val body = ReadingTextView(context)
-    private var projection = projectBody(first.text, !first.paragraphStart, false)
+    private var engine: ChineseLayout? = null
+    private var pixelAnchor: Pair<Long, Int>? = null
     private val pages = mutableListOf(first)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var loading = false
@@ -46,16 +39,6 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
 
     init {
         addView(body)
-        body.includeFontPadding = true
-        body.breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
-        if (android.os.Build.VERSION.SDK_INT >= 35) {
-            body.justificationMode = android.text.Layout.JUSTIFICATION_MODE_INTER_CHARACTER
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            body.lineBreakStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_STYLE_STRICT
-            body.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_NONE
-        }
-        body.text = projection.text.ifEmpty { "文件为空" }
         isVerticalScrollBarEnabled = false
         doOnLayout { post { extend() } }
     }
@@ -66,18 +49,18 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
     }
 
     private fun topPosition(): Pair<Long, Int> {
-        val layout = body.layout ?: return pages.first().start to 0
-        val line = layout.getLineForVertical(scrollY - body.totalPaddingTop)
-        return pages.first().start + projection.sourceOffset(layout.getLineStart(line).coerceAtMost(projection.text.length)) to scrollY - body.totalPaddingTop - layout.getLineTop(line)
+        val plan = body.plan
+        if (plan.rows.isEmpty()) return pages.first().start to 0
+        val row = plan.rows[plan.lineAt((scrollY - body.paddingTop).toFloat())]
+        return pages.first().start + row.start to (scrollY - body.paddingTop - row.top).roundToInt()
     }
 
     private fun restore(position: Pair<Long, Int>) {
         layingOut = true
         body.doOnNextLayout {
-            val layout = body.layout
-            val index = projection.displayOffset((position.first - pages.first().start).coerceAtLeast(0).toInt())
-            val line = layout.getLineForOffset(index)
-            scrollTo(0, body.totalPaddingTop + layout.getLineTop(line) + position.second.coerceIn(0, layout.getLineBottom(line) - layout.getLineTop(line) - 1))
+            val offset = position.first - pages.first().start
+            val row = body.plan.rows.firstOrNull { it.end > offset } ?: body.plan.rows.lastOrNull()
+            if (row != null) scrollTo(0, body.paddingTop + row.top.roundToInt() + position.second)
             layingOut = false
             post { extend() }
         }
@@ -85,7 +68,7 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
 
     fun configure(value: ReadingPreferences, color: Int, length: Long, chapters: List<Chapter>, settingsAnchor: Long?) {
         available = length
-        body.setTextColor(color)
+        body.ink = color
         val layoutPrefs = value.copy(zones = emptyList(), eyeComfort = false, backgroundRgb = null,
             textRgb = null, volumePages = false)
         val chapterChanged = headings !== chapters &&
@@ -94,14 +77,15 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
         headings = chapters
         val layoutChanged = preferences != layoutPrefs
         if (layoutChanged || chapterChanged) {
-            if (!layingOut && isLaidOut && body.layout != null) {
-                restore(if (layoutChanged && settingsAnchor != null) settingsAnchor to 0 else topPosition())
+            if (!layingOut && isLaidOut && body.plan.rows.isNotEmpty()) {
+                val top = topPosition()
+                if (layoutChanged && settingsAnchor != null) {
+                    if (pixelAnchor?.first != settingsAnchor) pixelAnchor = settingsAnchor to top.second
+                    restore(checkNotNull(pixelAnchor))
+                } else restore(top)
             }
             preferences = layoutPrefs
-            body.typeface = listOf(Typeface.DEFAULT, Typeface.SANS_SERIF, Typeface.SERIF, Typeface.MONOSPACE)[value.family]
-            body.textSize = value.size.toFloat()
-            body.letterSpacing = sp(value.tracking) / body.textSize
-            body.setLineSpacing(sp(value.lineGap), 1f)
+            if (layoutChanged) engine = ChineseLayout(value, sp(value.size), sp(value.tracking), sp(value.lineGap), sp(value.paragraphGap))
             val horizontal = (value.horizontalMargin * resources.displayMetrics.density).roundToInt()
             val vertical = (value.verticalMargin * resources.displayMetrics.density).roundToInt()
             body.setPadding(horizontal, vertical, horizontal, vertical)
@@ -115,43 +99,14 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
 
     private fun render() {
         val source = pages.joinToString("") { it.text }
-        val prefs = preferences ?: return
-        projection = projectBody(source, !pages.first().paragraphStart, prefs.indent > 0)
-        val text = projection.text.ifEmpty { if (source.isEmpty()) "文件为空" else "" }
-        val formatted = SpannableString(text)
-        text.forEachIndexed { index, character ->
-            if (isCompressiblePunctuation(character)) {
-                formatted.setSpan(ScaleXSpan(0.80f), index, index + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-        }
-        for (range in headingRanges(headings, pages.first().start, source.length)) {
-            val from = projection.displayOffset(range.first)
-            val to = projection.displayOffset(range.last + 1)
-            if (from < to) formatted.setSpan(StyleSpan(Typeface.BOLD), from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        var start = 0
-        while (start < text.length) {
-            val newline = text.indexOf('\n', start)
-            val end = if (newline < 0) text.length else newline + 1
-            if (prefs.indent > 0 && (start > 0 || pages.first().paragraphStart)) {
-                formatted.setSpan(LeadingMarginSpan.Standard((body.textSize * prefs.indent).roundToInt(), 0),
-                    start, end, Spanned.SPAN_PARAGRAPH)
-            }
-            if (prefs.paragraphGap > 0 && end < text.length) {
-                val gap = sp(prefs.paragraphGap).roundToInt()
-                formatted.setSpan(LineHeightSpan { _, _, lineEnd, _, _, metrics: Paint.FontMetricsInt ->
-                    if (lineEnd >= end) { metrics.descent += gap; metrics.bottom += gap }
-                }, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            start = end
-        }
-        body.text = formatted
-        body.requestLayout()
+        val layout = engine ?: return
+        body.update(layout, source, !pages.first().paragraphStart, headingRanges(headings, pages.first().start, source.length))
     }
 
     override fun onScrollChanged(x: Int, y: Int, oldX: Int, oldY: Int) {
         super.onScrollChanged(x, y, oldX, oldY)
-        if (layingOut || body.layout == null) return
+        if (layingOut || body.plan.rows.isEmpty()) return
+        pixelAnchor = null
         model.track(topPosition().first)
         removeCallbacks(save)
         postDelayed(save, 250)
@@ -168,11 +123,11 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
             try {
                 val edge = if (before) pages.first().start else pages.last().end
                 val piece = model.adjacent(edge, before)
-                if (piece.text.isEmpty()) return@launch
+                if (piece.text.isEmpty() || layingOut) return@launch
                 val top = topPosition()
-                val layout = body.layout ?: return@launch
-                val bottom = pages.first().start + projection.sourceOffset(layout.getLineEnd(
-                    layout.getLineForVertical(scrollY + height - body.totalPaddingTop)).coerceAtMost(projection.text.length))
+                val plan = body.plan
+                if (plan.rows.isEmpty()) return@launch
+                val bottom = pages.first().start + plan.rows[plan.lineAt((scrollY + height - body.paddingTop).toFloat())].end
                 if (before) pages.add(0, piece) else pages.add(piece)
                 while (pages.size > 7) {
                     if (!before && pages.first().end < top.first) pages.removeAt(0)
@@ -201,5 +156,3 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
         super.onDetachedFromWindow()
     }
 }
-
-

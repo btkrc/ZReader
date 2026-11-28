@@ -1,23 +1,19 @@
 package com.zkryn.reader.ui.reader
 
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFontFamilyResolver
-import androidx.compose.ui.platform.LocalLayoutDirection
 import kotlinx.coroutines.delay
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.LineBreak
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.testTag
 import kotlin.math.abs
 import androidx.activity.compose.BackHandler
@@ -48,6 +44,8 @@ import com.zkryn.reader.reader.headingRanges
 import com.zkryn.reader.reader.TxtDocument
 import com.zkryn.reader.ui.theme.ZReaderTheme
 
+internal val PageRowsKey = SemanticsPropertyKey<List<ChineseLayout.Row>>("ReadingRows")
+internal val PageLineGapKey = SemanticsPropertyKey<Float>("ReadingPageExtraGap")
 internal val ReadingRangeKey = SemanticsPropertyKey<LongRange>("ReadingSourceRange")
 private var SemanticsPropertyReceiver.readingRange by ReadingRangeKey
 
@@ -114,7 +112,7 @@ private fun ReaderScreen(model: ReaderModel, back: () -> Unit, setVolume: (((Boo
             showLoading = true
         }
     }
-    Scaffold(containerColor = paper) { padding ->
+    Scaffold(containerColor = paper, contentWindowInsets = WindowInsets.safeDrawing) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
                 if (page == null) {
@@ -202,32 +200,24 @@ private fun ColumnScope.PagedText(
     history: MutableMap<Long, Long>, previousEnd: Long, setPreviousEnd: (Long) -> Unit,
     ink: Color, setVolumeTurn: ((Boolean) -> Unit) -> Unit, openMenu: () -> Unit, openDialog: (String) -> Unit
 ) {
-    val measure = rememberTextMeasurer()
     val density = LocalDensity.current
-    val baseStyle = LocalTextStyle.current.copy(
-        fontSize = prefs.size.sp,
-        lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified,
-        letterSpacing = prefs.tracking.sp,
-        fontFamily = listOf(null, FontFamily.SansSerif, FontFamily.Serif, FontFamily.Monospace)[prefs.family],
-        lineBreak = LineBreak.Simple.copy(strictness = LineBreak.Strictness.Strict),
-        platformStyle = PlatformTextStyle(includeFontPadding = true)
-    )
-    val style = remember(baseStyle, measure, density, prefs.lineGap) {
-        val sample = measure.measure("中\n中", style = baseStyle)
-        val natural = sample.getLineBaseline(1) - sample.getLineBaseline(0)
-        baseStyle.copy(lineHeight = with(density) { (natural + prefs.lineGap.sp.toPx()).toSp() })
-    }
-    val paragraphGap = with(density) { prefs.paragraphGap.sp.toPx() }
-    val tracking = with(density) { prefs.tracking.sp.toPx() }
+    val layoutPrefs = prefs.copy(zones = emptyList(), eyeComfort = false, backgroundRgb = null, textRgb = null, volumePages = false)
+    fun createEngine() = with(density) { ChineseLayout(layoutPrefs, prefs.size.sp.toPx(), prefs.tracking.sp.toPx(),
+        prefs.lineGap.sp.toPx(), prefs.paragraphGap.sp.toPx()) }
+    val engine = remember(layoutPrefs, density) { createEngine() }
     var extent by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val backwards = previousEnd == page.end
     val edge = if (backwards) page.end else page.start
     var window by remember(page, backwards) { mutableStateOf(page) }
     var requested by remember(page, backwards) { mutableIntStateOf(page.text.length.coerceAtLeast(360)) }
     val windowHeadings = remember(window, model.chapters) { headingRanges(model.chapters, window.start, window.text.length) }
-    val visible = remember(window, backwards, extent, style, measure, prefs.indent, paragraphGap, windowHeadings) {
-        if (extent.width <= 0 || extent.height <= 0 || window.text.isEmpty()) window
-        else fitPage(window, backwards, extent, prefs, style, measure, model.chapters, paragraphGap)
+    val windowContinues = window.end < model.length && model.chapters.binarySearchBy(window.end) { it.offset } < 0
+    val plan = remember(window, engine, extent.width, windowHeadings, windowContinues) {
+        if (extent.width == 0) ChineseLayout.Plan(emptyList(), 0f)
+        else engine.plan(window.text, !window.paragraphStart, windowHeadings, extent.width, windowContinues)
+    }
+    val visible = remember(plan, backwards, extent) {
+        if (extent.height == 0) window else fitPage(window, plan, backwards, extent.height)
     }
     val adjacentEdge = if (backwards) window.start else window.end
     val hasChapterBoundary = remember(model.chapters, adjacentEdge) {
@@ -251,21 +241,22 @@ private fun ColumnScope.PagedText(
         }
     }
     val chapter = currentChapter(model.chapters, visible.start, model.length, model.title)
-    val fontResolver = LocalFontFamilyResolver.current
-    val direction = LocalLayoutDirection.current
     val revision = model.documentRevision
-    val chapterCache = remember(revision, extent, style, prefs.indent, paragraphGap, density, direction, fontResolver) {
+    val chapterCache = remember(revision, extent, engine, model.chapters) {
         linkedMapOf<ReadingChapter, List<Long>>()
     }
-    var chapterPages by remember(revision, extent, style, prefs.indent, paragraphGap, chapter) { mutableStateOf(chapterCache[chapter].orEmpty()) }
-    LaunchedEffect(revision, extent, style, prefs.indent, paragraphGap, chapter, model.indexing) {
-        if (!model.indexing && chapterPages.isEmpty() && extent.width > 0 && extent.height > 0 && chapter.end > chapter.start) {
+    var chapterPages by remember(revision, extent, engine, model.chapters, chapter) { mutableStateOf(chapterCache[chapter].orEmpty()) }
+    val ordinal = chapterPages.binarySearch(visible.start)
+    val countedPage = ordinal >= 0 && (chapterPages.getOrNull(ordinal + 1) ?: chapter.end) == visible.end
+    LaunchedEffect(revision, extent, engine, model.chapters, chapter, model.indexing, visible.start, visible.end, needsMore) {
+        if (!model.indexing && !countedPage && !needsMore && visible.end > visible.start && extent.width > 0 && extent.height > 0 && chapter.end > chapter.start) {
             delay(250)
-            val counter = androidx.compose.ui.text.TextMeasurer(fontResolver, density, direction, cacheSize = 0)
+            val counter = createEngine()
             val headings = model.chapters
             try {
-                val counted = model.chapterPageStarts(chapter.start, chapter.end) { chunk ->
-                    fitPage(chunk, false, extent, prefs, style, counter, headings, paragraphGap).end
+                val counted = model.chapterPageStarts(chapter.start, chapter.end, visible) { chunk, reverse ->
+                    val measured = counter.plan(chunk.text, !chunk.paragraphStart, headingRanges(headings, chunk.start, chunk.text.length), extent.width)
+                    fitPage(chunk, measured, reverse, extent.height)
                 }
                 chapterCache[chapter] = counted
                 if (chapterCache.size > 4) chapterCache.remove(chapterCache.keys.first())
@@ -335,30 +326,24 @@ private fun ColumnScope.PagedText(
             }) { change, dx -> change.consume(); distance += dx }
         }.padding(horizontal = prefs.horizontalMargin.dp, vertical = prefs.verticalMargin.dp).onSizeChanged { extent = it }) {
         if (ready && extent.width > 0) {
-            val source = if (visible.text.isEmpty()) "文件为空" else visible.text.trimEndSingleBreak()
-            val headings = headingRanges(model.chapters, visible.start, source.length)
-            val paragraphs = remember(source, prefs.indent, visible.paragraphStart, headings) {
-                formatBody(source, prefs, !visible.paragraphStart, headings).text
+            val rows = remember(plan, visible, window) {
+                val selected = plan.rows.filter { window.start + it.end > visible.start && window.start + it.end <= visible.end }
+                val top = selected.firstOrNull()?.top ?: 0f
+                val shifted = selected.map { it.copy(start = (window.start + it.start - visible.start).toInt(), end = (window.start + it.end - visible.start).toInt(), top = it.top - top, baseline = it.baseline - top, bottom = it.bottom - top) }
+                ChineseLayout.Plan(shifted, shifted.lastOrNull()?.bottom ?: 0f)
             }
-            val layout = remember(paragraphs, style, extent.width, measure) {
-                measure.measure(paragraphs, style, constraints = Constraints(maxWidth = extent.width))
-            }
-            val chapterEnd = remember(model.chapters, visible.end) {
-                model.chapters.binarySearchBy(visible.end) { it.offset } >= 0
-            }
-            val ordinary = visible.end < model.length && !chapterEnd
-            val continues = ordinary && !visible.text.endsWith('\n')
-            val lines = remember(layout, style, extent, paragraphGap, tracking, continues, ordinary) {
-                pageLines(layout, measure, style, extent.width, extent.height, paragraphGap, tracking,
-                    continues, ordinary) { with(density) { it.toSp().value } }
-            }
-            Box(Modifier.fillMaxSize().drawWithContent { drawPageLines(lines, ink) }) {
-                Text(paragraphs, style = style, color = ink)
-            }
+            val ordinary = visible.end < model.length && model.chapters.binarySearchBy(visible.end) { it.offset } < 0
+            val extra = rows.bottomSpacing(extent.height, engine.baselineStep, ordinary)
+            if (window.text.isEmpty()) Text("文件为空", color = ink)
+            else androidx.compose.foundation.Canvas(Modifier.fillMaxSize().semantics {
+                this[PageRowsKey] = rows.rows
+                this[PageLineGapKey] = extra
+                text = androidx.compose.ui.text.AnnotatedString(projectBody(visible.text.removeSuffix("\n"), !visible.paragraphStart, prefs.indent > 0).text)
+            }) { drawIntoCanvas { rows.draw(it.nativeCanvas, ink.toArgb(), extra) } }
         }
     }
     ReaderFooter(model, ink, prefs.horizontalMargin, continuous = false,
-        position = visible.start, end = if (ready) visible.end else visible.start, pages = chapterPages)
+        position = visible.start, end = if (ready) visible.end else visible.start, pages = if (countedPage) chapterPages else emptyList())
 }
 
 @Composable
@@ -368,48 +353,17 @@ private fun DirectoryButton(model: ReaderModel, open: () -> Unit) {
     }) { Text("目录") }
 }
 
-private fun fitPage(
-    window: Page, backwards: Boolean, extent: androidx.compose.ui.unit.IntSize,
-    prefs: ReadingPreferences, style: androidx.compose.ui.text.TextStyle,
-    measure: androidx.compose.ui.text.TextMeasurer, chapters: List<Chapter>, paragraphGap: Float
-): Page {
-    val raw = window.text
-    val width = Constraints(maxWidth = extent.width)
-    val formatted = formatBody(raw, prefs, !window.paragraphStart, headingRanges(chapters, window.start, raw.length))
-    val layout = measure.measure(formatted.text, style, constraints = width)
-    if (layout.bodyHeight(paragraphGap) <= extent.height) return window
-
-    // 先按完整窗口的行边界选择候选，再校验单独绘制时的字体留白和换行。
-    val lineEnds = (0 until layout.lineCount).map { line ->
-        if (backwards) formatted.offset(layout.getLineStart(line))
-        else formatted.offset(layout.getLineEnd(line))
-    }.distinct().filter { if (backwards) it < raw.length else it > 0 }
-    val boundaries = lineEnds.filter { keepsPunctuationTogether(raw, it) }.ifEmpty { lineEnds }
-    if (boundaries.isEmpty()) return window
-    var low = 0
-    var high = boundaries.lastIndex
-    var best = if (backwards) boundaries.last() else boundaries.first()
-    while (low <= high) {
-        val middle = (low + high) / 2
-        val boundary = boundaries[middle]
-        val text = if (backwards) raw.substring(boundary) else raw.substring(0, boundary)
-        val paragraphStart = if (!backwards || boundary == 0) window.paragraphStart else raw[boundary - 1] == '\n'
-        val trimmed = text.trimEndSingleBreak()
-        val start = window.start + if (backwards) boundary else 0
-        val fits = measure.measure(formatBody(trimmed, prefs, !paragraphStart,
-            headingRanges(chapters, start, trimmed.length)).text,
-            style, constraints = width).bodyHeight(paragraphGap) <= extent.height
-        if (fits) best = boundary
-        if (fits == backwards) high = middle - 1 else low = middle + 1
+private fun fitPage(window: Page, plan: ChineseLayout.Plan, backwards: Boolean, height: Int): Page {
+    if (plan.height <= height || plan.rows.isEmpty()) return window
+    if (backwards) {
+        val first = plan.rows.firstOrNull { plan.height - it.top <= height } ?: plan.rows.last()
+        val cut = first.start
+        return Page(window.text.substring(cut), window.start + cut, window.end,
+            if (cut == 0) window.paragraphStart else window.text[cut - 1] == '\n')
     }
-    return if (backwards) Page(raw.substring(best), window.start + best, window.end,
-        if (best == 0) window.paragraphStart else raw[best - 1] == '\n')
-    else window.copy(text = raw.substring(0, best), end = window.start + best)
+    val last = plan.rows.lastOrNull { it.bottom <= height } ?: plan.rows.first()
+    return window.copy(text = window.text.substring(0, last.end), end = window.start + last.end)
 }
-
-private fun String.trimEndSingleBreak(): String = removeSuffix("\n")
-
-
 
 @Composable
 private fun ReaderSettings(model: ReaderModel, prefs: ReadingPreferences, close: () -> Unit) {

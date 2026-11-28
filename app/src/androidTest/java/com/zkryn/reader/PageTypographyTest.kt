@@ -1,44 +1,54 @@
 package com.zkryn.reader
 
-import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.createFontFamilyResolver
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.sp
-import androidx.test.platform.app.InstrumentationRegistry
-import com.zkryn.reader.ui.reader.ReadingPreferences
-import com.zkryn.reader.ui.reader.bodyHeight
-import com.zkryn.reader.ui.reader.formatBody
-import com.zkryn.reader.ui.reader.pageLines
+import com.zkryn.reader.ui.reader.*
 import org.junit.Assert.*
 import org.junit.Test
 
 class PageTypographyTest {
-    @Test
-    fun zeroParagraphGapAndJustificationHaveSeparateMetrics() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val measure = TextMeasurer(createFontFamilyResolver(context), Density(1f), LayoutDirection.Ltr)
-        val prefs = ReadingPreferences(paragraphGap = 0)
-        val style = TextStyle(fontSize = 18.sp, lineHeight = 26.sp, letterSpacing = 1.sp)
-        val raw = "松风穿过树林，山谷中回响着溪流的声音。".repeat(3) + "\n\n　\n再往前便是青石桥。"
-        val formatted = formatBody(raw, prefs, false)
-        assertEquals(1, formatted.text.text.count { it == '\n' })
-        val width = 185
-        val layout = measure.measure(formatted.text, style, constraints = Constraints(maxWidth = width))
-        val natural = layout.bodyHeight(0f)
-        assertEquals(layout.size.height.toFloat(), natural)
-        assertEquals(natural + 13f, layout.bodyHeight(13f))
-        val full = pageLines(layout, measure, style, width, natural.toInt() + 10,
-            0f, 1f, lastContinues = false, bottomAlign = true) { it }
-        val short = pageLines(layout, measure, style, width, natural.toInt() + 150,
-            0f, 1f, lastContinues = false, bottomAlign = false) { it }
-        assertTrue(full.size >= 4)
-        assertTrue(full.first().layout.size.width >= width - 4)
-        assertTrue(full.last().layout.size.width < width - 10)
-        assertTrue(full.last().top > short.last().top)
-        assertEquals(full.first().top, short.first().top)
-        assertTrue("行宽 ${full.map { it.layout.size.width }} 超过 $width", full.all { it.layout.size.width <= width })
+    @Test fun layoutMatrixAndFiniteFallback() {
+        val raw = "　汉字ABC与AV，已有 ABC 空格……“好”，（继续）——𠀀 é 👩‍👩‍👧‍👦 https://example.invalid/" +
+            "abcdef".repeat(160) + "\n\n正文末行。"
+        val breaks = android.icu.text.BreakIterator.getCharacterInstance().apply { setText(raw) }
+        for (size in 20..26) for ((family, density, width) in listOf(Triple(0, 2f, 640), Triple(2, 3f, 1100))) {
+            val engine = ChineseLayout(ReadingPreferences(size = size, family = family, indent = 2),
+                size * density, density, 4 * density, 6 * density)
+            for (available in listOf(width, 1)) {
+                val plan = engine.plan(raw, false, emptyList(), available)
+                assertEquals(raw.length, plan.rows.last().end)
+                assertTrue(plan.rows.all { it.end > it.start && breaks.isBoundary(it.start) && breaks.isBoundary(it.end) })
+                assertTrue(plan.rows.zipWithNext().all { (a, b) -> a.end == b.start && b.top >= a.bottom })
+            }
+            val uniform = engine.plan("青山绿水明月清风".repeat(30), false, emptyList(), width)
+            val first = uniform.rows.first()
+            assertEquals(width.toFloat(), first.runs.last().let { it.x + it.shape.advance }, .05f)
+            val next = uniform.rows[1]
+            val height = (next.bottom + 1).toInt()
+            val cut = uniform.rows.takeWhile { it.bottom <= height }
+            assertTrue(cut.isNotEmpty())
+            assertTrue(uniform.rows[cut.size].bottom > height)
+            val short = ChineseLayout.Plan(cut, cut.last().bottom)
+            val extra = short.bottomSpacing(height * 2, engine.baselineStep, true)
+            assertEquals(engine.baselineStep * .10f, extra, .01f)
+            assertEquals(0f, short.bottomSpacing(height * 2, engine.baselineStep, false), 0f)
+            if (size == 22 || size == 23) android.util.Log.i("LayoutMatrix",
+                "size=$size family=$family density=$density width=$width baseline=${engine.baselineStep} indent=${first.runs.first().x} extra=$extra")
+        }
+    }
+
+    @Test fun zeroParagraphGapAndJustificationHaveSeparateMetrics() {
+        for (size in 20..26) {
+            val prefs = ReadingPreferences(size = size, indent = 2)
+            val engine = ChineseLayout(prefs, size.toFloat(), 0f, 4f, 0f)
+            val raw = "　开门见山。\n\n　\n“远山如画。”\n" + "山河辽阔。".repeat(40)
+            val plan = engine.plan(raw, false, emptyList(), 245)
+            assertEquals(raw.length, plan.rows.last().end)
+            assertEquals(plan.rows[0].runs.first().x, plan.rows[1].runs.first().x, .001f)
+            assertEquals(4f, plan.rows[1].top - plan.rows[0].bottom, .001f)
+            assertTrue(plan.rows.zipWithNext().all { (a, b) -> a.end == b.start })
+            val height = plan.height.toInt() + 12
+            val extra = plan.bottomSpacing(height, engine.baselineStep, true)
+            assertTrue(extra > 0 && extra <= engine.baselineStep * .1f)
+            assertEquals(0f, plan.bottomSpacing(height, engine.baselineStep, false), .001f)
+        }
     }
 }

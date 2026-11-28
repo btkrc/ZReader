@@ -162,12 +162,12 @@ class TxtReaderTest {
                 val body = ui.onNodeWithTag("paged-body")
                 fun visible(): String {
                     val text = ui.onNode(hasAnyAncestor(hasTestTag("paged-body")) and SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Text))
-                    val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-                    text.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
-                    val result = layouts.single()
-                    assertTrue(result.getLineTop(0) >= 0)
-                    assertTrue(result.getLineBottom(result.lineCount - 1) <= text.fetchSemanticsNode().boundsInRoot.height + 1)
-                    return result.layoutInput.text.text.replace("\u2060", "")
+                    val node = text.fetchSemanticsNode()
+                    val rows = node.config[com.zkryn.reader.ui.reader.PageRowsKey]
+                    val extra = node.config[com.zkryn.reader.ui.reader.PageLineGapKey]
+                    assertTrue(rows.first().top >= 0)
+                    assertTrue(rows.last().bottom + extra * rows.lastIndex <= node.boundsInRoot.height + 1)
+                    return node.config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
                 }
                 ui.waitUntil(15000) { ui.onAllNodes(hasText("第0行", substring = true)).fetchSemanticsNodes().isNotEmpty() }
                 val first = visible()
@@ -274,9 +274,10 @@ class TxtReaderTest {
         val uri = Uri.fromFile(file).toString()
         val db = ShelfDatabase.open(app)
         try {
-            file.writeText("第一章 小路\n" + "前面的树林里有一条隐约可见的小路。\n".repeat(190) + "\n第二章 河边\n到河边了。")
+            val chapter = "第一章 " + "小路".repeat(30)
+            file.writeText("$chapter\n" + "前面的树林里有一条隐约可见的小路。\n".repeat(190) + "\n第二章 河边\n到河边了。")
             db.books().add(Book(uri, "页脚测试", 0))
-            ActivityScenario.launch<ReaderActivity>(Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)).use {
+            ActivityScenario.launch<ReaderActivity>(Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)).use { scene ->
                 ui.awaitReader()
                 fun waitForNumber(number: Int) {
                     ui.waitUntil(20000) {
@@ -288,6 +289,19 @@ class TxtReaderTest {
                 val bounds = body.fetchSemanticsNode().boundsInRoot
                 waitForNumber(1)
                 val footer = ui.onNodeWithTag("reader-footer")
+                val footerBounds = footer.fetchSemanticsNode().boundsInRoot
+                val numbers = ui.onNodeWithTag("reader-footer-numbers").fetchSemanticsNode().boundsInRoot
+                val title = ui.onNodeWithText(chapter).fetchSemanticsNode().boundsInRoot
+                assertTrue(title.right <= numbers.left)
+                assertTrue(numbers.bottom <= footerBounds.bottom)
+                scene.onActivity { activity ->
+                    val decor = activity.window.decorView
+                    val insets = androidx.core.view.ViewCompat.getRootWindowInsets(decor)
+                    val safeBottom = insets!!.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                        androidx.core.view.WindowInsetsCompat.Type.displayCutout()).bottom
+                    assertTrue(footerBounds.bottom <= decor.height - safeBottom + 1)
+                    android.util.Log.i("LayoutMatrix", "safeBottom=$safeBottom decor=${decor.height} footer=$footerBounds numbers=$numbers")
+                }
                 assertEquals(bounds.bottom, footer.fetchSemanticsNode().boundsInRoot.top, 1f)
                 assertEquals(bounds, body.fetchSemanticsNode().boundsInRoot)
                 ui.readerNext()
@@ -318,14 +332,12 @@ class TxtReaderTest {
                 ui.onNodeWithText("目录").performClick()
                 ui.onNodeWithText("第二章 秋").performClick()
                 waitForText("第二章 秋\n秋风")
-                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-                ui.onNodeWithText("第二章 秋\n秋风")
-                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
-                val heading = layouts.single().layoutInput.text.spanStyles.single {
-                    it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold
-                }
-                assertEquals(0, heading.start)
-                assertEquals("第二章 秋".length, heading.end)
+                val rows = ui.onNodeWithText("第二章 秋\n秋风").fetchSemanticsNode()
+                    .config[com.zkryn.reader.ui.reader.PageRowsKey]
+                assertEquals(0, rows.first().start)
+                assertEquals("第二章 秋\n".length, rows.first().end)
+                assertTrue(rows.first().runs.all { it.shape.paint.typeface.isBold })
+                assertTrue(rows.last().runs.none { it.shape.paint.typeface.isBold })
             }
             assertEquals(100, db.books().find(uri)!!.progress)
             ActivityScenario.launch<ReaderActivity>(start).use {
