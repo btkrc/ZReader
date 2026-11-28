@@ -9,6 +9,7 @@ import com.zkryn.reader.data.ShelfDatabase
 import com.zkryn.reader.data.Bookmark
 import com.zkryn.reader.reader.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.io.File
 import java.io.IOException
 
@@ -16,35 +17,123 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     internal var preferences by mutableStateOf(ReadingPreferences())
         private set
 
+    private var pendingStore: ReadingPreferences? = null
+    private var reflowRequest: Job? = null
+    internal var settingsLayoutRevision by mutableIntStateOf(0)
+        private set
+    private var pendingPreview: ReadingPreferences? = null
+    private var previewJob: Job? = null
+    private var sourceEdit: Job? = null
+    private var pendingRule: String? = null
+    private var settingsAnchor: Long? = null
+    internal var previewAnchor by mutableStateOf<Long?>(null)
+        private set
+
     init {
         viewModelScope.launch {
             try {
-                app.readingPreferences().collect { preferences = it }
+                app.readingPreferences().collect { saved ->
+                    if (pendingStore == saved) pendingStore = null
+                    if (pendingStore == null) preferences = saved
+                }
             } catch (failure: IOException) {
                 error = "无法读取阅读偏好"
             }
         }
     }
 
-    internal fun applyPreferences(value: ReadingPreferences, encoding: String, pattern: String) {
-        if (busy) return
-        val position = scrollOffset ?: page?.start ?: 0
-        val old = preferences
-        val reflowFromOffset = old.continuous != value.continuous ||
-            (!value.continuous && old.copy(zones = value.zones, eyeComfort = value.eyeComfort,
-                backgroundRgb = value.backgroundRgb, textRgb = value.textRgb, volumePages = value.volumePages) != value)
-        preferences = value
-        viewModelScope.launch {
-            try {
-                app.saveReadingPreferences(value)
-            } catch (failure: IOException) {
-                error = "无法保存阅读偏好"
+    internal fun beginSettings() {
+        settingsAnchor = scrollOffset ?: page?.start
+    }
+
+    internal fun endSettings() {
+        flushPreferencePreview()
+        settingsAnchor = null
+    }
+
+    internal fun updatePreferences(value: ReadingPreferences, throttled: Boolean = false) {
+        pendingPreview = value
+        if (!throttled) {
+            flushPreferencePreview()
+        } else if (previewJob?.isActive != true) {
+            previewJob = viewModelScope.launch {
+                while (pendingPreview != null) {
+                    applyPendingPreferences()
+                    delay(90)
+                }
             }
         }
-        if (encoding != choice || pattern != rule) {
+    }
+
+    internal fun flushPreferencePreview() {
+        previewJob?.cancel()
+        previewJob = null
+        applyPendingPreferences()
+    }
+
+    private fun applyPendingPreferences() {
+        val value = pendingPreview ?: return
+        pendingPreview = null
+        if (value == preferences) return
+        val old = preferences
+        val position = settingsAnchor ?: scrollOffset ?: page?.start
+        val pagedLayoutChanged = !value.continuous && old.copy(
+            zones = value.zones, eyeComfort = value.eyeComfort, backgroundRgb = value.backgroundRgb,
+            textRgb = value.textRgb, volumePages = value.volumePages
+        ) != value
+        pendingStore = value
+        previewAnchor = position
+        preferences = value
+        savePreferences(app, value) {
+            if (pendingStore == value) pendingStore = null
+            error = "无法保存阅读偏好"
+        }
+        if (old.continuous != value.continuous || pagedLayoutChanged) {
+            settingsLayoutRevision++
+            reflowRequest?.cancel()
+            if (position == null) return
+            reflowRequest = viewModelScope.launch {
+                snapshotFlow { busy }.first { !it }
+                if (page?.start != position) turn(position)
+            }
+        }
+    }
+
+    internal fun changeEncoding(encoding: String) {
+        sourceEdit?.cancel()
+        sourceEdit = viewModelScope.launch {
+            snapshotFlow { busy }.first { !it }
+            if (encoding != choice) {
+                saveScroll()
+                rebuild(encoding, rule)
+            }
+        }
+    }
+
+    internal fun previewRuleChange(pattern: String?) {
+        pendingRule = pattern
+        sourceEdit?.cancel()
+        if (pattern == null) return
+        sourceEdit = viewModelScope.launch {
+            delay(500)
+            persistPendingRule()
+        }
+    }
+
+    internal fun flushRuleChange() {
+        if (pendingRule == null) return
+        sourceEdit?.cancel()
+        sourceEdit = viewModelScope.launch { persistPendingRule() }
+    }
+
+    private suspend fun persistPendingRule() {
+        snapshotFlow { busy }.first { !it }
+        val pattern = pendingRule ?: return
+        pendingRule = null
+        if (pattern != rule) {
             saveScroll()
-            rebuild(encoding, pattern)
-        } else if (reflowFromOffset && page != null) turn(position)
+            rebuild(choice, pattern)
+        }
     }
 
     private val db = ShelfDatabase.open(app)
@@ -65,6 +154,8 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     var chapters by mutableStateOf(emptyList<Chapter>())
         private set
     var page by mutableStateOf<Page?>(null)
+        private set
+    var documentRevision by mutableIntStateOf(0)
         private set
     var length by mutableLongStateOf(0)
         private set
@@ -113,6 +204,7 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
             }
             val old = document
             document = doc
+            documentRevision++
             candidate = null
             old?.close()
             detected = doc.encoding
@@ -166,15 +258,13 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun applyChapterRule(pattern: String, global: Boolean) {
-        if (!global) {
-            saveScroll()
-            rebuild(choice, pattern)
-            return
-        }
-        viewModelScope.launch {
+    fun addGlobalChapterRule(pattern: String) {
+        pendingRule = null
+        sourceEdit?.cancel()
+        sourceEdit = viewModelScope.launch {
             try {
                 app.storeChapterRule(pattern)
+                snapshotFlow { busy }.first { !it }
                 saveScroll()
                 rebuild(choice, "")
             } catch (failure: Exception) {
@@ -247,7 +337,7 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private var savedScroll: Job? = null
-    var scrollOffset: Long? = null
+    var scrollOffset by mutableStateOf<Long?>(null)
         private set
 
     suspend fun adjacent(offset: Long, backwards: Boolean): Page = withContext(Dispatchers.IO) {
@@ -256,6 +346,34 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
 
     suspend fun paginationWindow(offset: Long, backwards: Boolean, limit: Int): Page =
         withContext(Dispatchers.IO) { checkNotNull(document).chapterPage(offset, backwards, limit) }
+
+    fun readingPercent(start: Long, end: Long = start): Int =
+        document?.percent(Page("", start, end)) ?: 0
+
+    suspend fun chapterPageStarts(start: Long, end: Long, nextOffset: (Page) -> Long): List<Long> =
+        withContext(Dispatchers.IO) {
+            val doc = checkNotNull(document)
+            val starts = ArrayList<Long>()
+            var position = start
+            while (position < end) {
+                ensureActive()
+                starts.add(position)
+                var limit = paginationSize
+                while (true) {
+                    ensureActive()
+                    val window = doc.chapterPage(position, limit = limit)
+                    val next = nextOffset(window)
+                    check(next > position) { "无法计算章节页码" }
+                    if (next < window.end || next >= end) {
+                        position = next.coerceAtMost(end)
+                        break
+                    }
+                    limit *= 2
+                }
+                yield()
+            }
+            starts
+        }
 
     fun bookmarks() = db.bookmarks().list(source)
 
@@ -342,6 +460,22 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        // 写入队列独立于阅读页面，返回书架时仍会保存最后一笔设置。
+        private val preferenceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private var preferenceWrite: Job? = null
+
+        private fun savePreferences(app: Application, value: ReadingPreferences, onError: () -> Unit) {
+            val previous = preferenceWrite
+            preferenceWrite = preferenceScope.launch {
+                previous?.join()
+                try {
+                    app.saveReadingPreferences(value)
+                } catch (_: IOException) {
+                    onError()
+                }
+            }
+        }
+
         private var directory: File? = null
         @Synchronized private fun cacheDirectory(app: Application): File {
             directory?.let { return it }

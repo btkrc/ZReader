@@ -10,11 +10,11 @@ import android.text.Spanned
 import android.text.style.LeadingMarginSpan
 import android.text.style.LineHeightSpan
 import android.text.style.StyleSpan
+import android.text.style.ScaleXSpan
 import com.zkryn.reader.reader.Chapter
 import com.zkryn.reader.reader.headingRanges
 import android.util.TypedValue
 import android.widget.ScrollView
-import android.widget.TextView
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
 import com.zkryn.reader.reader.Page
@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
 
 /** 将相邻正文合并排版，保留首行字符位置，使跨块段落仍能自然换行。 */
 internal class ContinuousText(context: Context, private val model: ReaderModel, first: Page, openMenu: () -> Unit) : ScrollView(context) {
-    private val body = TextView(context)
+    private val body = ReadingTextView(context)
     private var projection = projectBody(first.text, !first.paragraphStart, false)
     private val pages = mutableListOf(first)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -48,6 +48,9 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
         addView(body)
         body.includeFontPadding = true
         body.breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            body.justificationMode = android.text.Layout.JUSTIFICATION_MODE_INTER_CHARACTER
+        }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             body.lineBreakStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_STYLE_STRICT
             body.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_NONE
@@ -80,7 +83,7 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
         }
     }
 
-    fun configure(value: ReadingPreferences, color: Int, length: Long, chapters: List<Chapter>) {
+    fun configure(value: ReadingPreferences, color: Int, length: Long, chapters: List<Chapter>, settingsAnchor: Long?) {
         available = length
         body.setTextColor(color)
         val layoutPrefs = value.copy(zones = emptyList(), eyeComfort = false, backgroundRgb = null,
@@ -89,8 +92,11 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
             headingRanges(headings, pages.first().start, pages.sumOf { it.text.length }) !=
             headingRanges(chapters, pages.first().start, pages.sumOf { it.text.length })
         headings = chapters
-        if (preferences != layoutPrefs || chapterChanged) {
-            if (!layingOut && isLaidOut && body.layout != null) restore(topPosition())
+        val layoutChanged = preferences != layoutPrefs
+        if (layoutChanged || chapterChanged) {
+            if (!layingOut && isLaidOut && body.layout != null) {
+                restore(if (layoutChanged && settingsAnchor != null) settingsAnchor to 0 else topPosition())
+            }
             preferences = layoutPrefs
             body.typeface = listOf(Typeface.DEFAULT, Typeface.SANS_SERIF, Typeface.SERIF, Typeface.MONOSPACE)[value.family]
             body.textSize = value.size.toFloat()
@@ -113,6 +119,11 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
         projection = projectBody(source, !pages.first().paragraphStart, prefs.indent > 0)
         val text = projection.text.ifEmpty { if (source.isEmpty()) "文件为空" else "" }
         val formatted = SpannableString(text)
+        text.forEachIndexed { index, character ->
+            if (isCompressiblePunctuation(character)) {
+                formatted.setSpan(ScaleXSpan(0.80f), index, index + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
         for (range in headingRanges(headings, pages.first().start, source.length)) {
             val from = projection.displayOffset(range.first)
             val to = projection.displayOffset(range.last + 1)

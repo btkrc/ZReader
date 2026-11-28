@@ -5,6 +5,10 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import com.zkryn.reader.ui.reader.ReaderActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +32,10 @@ private object LocalDocuments : ActivityResultContracts.OpenMultipleDocuments() 
 
 @Composable
 fun BookshelfScreen(model: ShelfModel) {
+    val context = LocalContext.current
+    fun open(book: Book) {
+        context.startActivity(Intent(context, ReaderActivity::class.java).putExtra("bookUri", book.uri))
+    }
     val picker = rememberLauncherForActivityResult(LocalDocuments) { files ->
         if (files.isNotEmpty()) model.importFiles(files)
     }
@@ -73,7 +81,9 @@ fun BookshelfScreen(model: ShelfModel) {
                     contentPadding = PaddingValues(vertical = 8.dp)
                 ) {
                     items(books, key = { it.book.uri }) { entry ->
-                        BookTile(entry) { selected = entry.book.uri }
+                        BookTile(entry, onClick = {
+                            if (entry.problem == null) open(entry.book) else selected = entry.book.uri
+                        }, onLongClick = { selected = entry.book.uri })
                     }
                 }
             }
@@ -81,17 +91,19 @@ fun BookshelfScreen(model: ShelfModel) {
     }
     val entry = books.find { it.book.uri == selected }
     if (entry != null) key(entry.book.uri) {
-        BookActions(entry, model, onClose = { selected = null })
+        BookActions(entry, model, onRead = { open(entry.book) }, onClose = { selected = null })
     }
 }
 
 private val coverColors = listOf(Color(0xff37594f), Color(0xff54506b), Color(0xff75533c), Color(0xff405777))
 
 @Composable
-private fun BookTile(entry: ShelfEntry, onClick: () -> Unit) {
+private fun BookTile(entry: ShelfEntry, onClick: () -> Unit, onLongClick: () -> Unit) {
     val book = entry.book
-    Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        val clickLabel = if (entry.problem == null) "开始阅读" else "查看书籍状态"
+        Column(Modifier.combinedClickable(role = Role.Button, onClickLabel = clickLabel,
+            onLongClickLabel = "管理书籍", onLongClick = onLongClick, onClick = onClick)) {
             Box(
                 Modifier.fillMaxWidth().aspectRatio(0.72f)
                     .background(coverColors[Math.floorMod(book.uri.hashCode(), coverColors.size)], RoundedCornerShape(8.dp))
@@ -109,9 +121,8 @@ private fun BookTile(entry: ShelfEntry, onClick: () -> Unit) {
 }
 
 @Composable
-private fun BookActions(entry: ShelfEntry, model: ShelfModel, onClose: () -> Unit) {
+private fun BookActions(entry: ShelfEntry, model: ShelfModel, onRead: () -> Unit, onClose: () -> Unit) {
     val book = entry.book
-    val context = androidx.compose.ui.platform.LocalContext.current
     var action by rememberSaveable { mutableStateOf("") }
     var title by rememberSaveable { mutableStateOf(book.title) }
     AlertDialog(
@@ -123,8 +134,7 @@ private fun BookActions(entry: ShelfEntry, model: ShelfModel, onClose: () -> Uni
                 "重命名" -> OutlinedTextField(title, { title = it }, singleLine = true, label = { Text("书架显示名称") })
                 else -> Column {
                     if (entry.problem == null) Button(onClick = {
-                        context.startActivity(Intent(context, com.zkryn.reader.ui.reader.ReaderActivity::class.java)
-                            .putExtra("bookUri", book.uri))
+                        onRead()
                         onClose()
                     }) { Text("开始阅读") }
                     entry.problem?.let { Text("$it。请重新导入文件以更新授权。") }

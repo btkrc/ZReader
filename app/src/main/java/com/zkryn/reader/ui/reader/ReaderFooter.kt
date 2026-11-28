@@ -1,0 +1,49 @@
+package com.zkryn.reader.ui.reader
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.zkryn.reader.reader.Chapter
+
+internal data class ReadingChapter(val name: String, val start: Long, val end: Long)
+
+internal fun currentChapter(chapters: List<Chapter>, position: Long, length: Long, title: String): ReadingChapter {
+    val found = chapters.binarySearchBy(position) { it.offset }
+    val index = if (found >= 0) found else -found - 2
+    val chapter = chapters.getOrNull(index)
+    return ReadingChapter(chapter?.title ?: title.ifBlank { "正文" },
+        chapter?.offset ?: 0, chapters.getOrNull(index + 1)?.offset ?: length)
+}
+
+@Composable
+internal fun ReaderFooter(
+    model: ReaderModel, ink: Color, margin: Int, continuous: Boolean,
+    position: Long? = null, end: Long? = null, pages: List<Long> = emptyList()
+) {
+    val offset = position ?: model.scrollOffset ?: model.page?.start ?: 0
+    val chapter = currentChapter(model.chapters, offset, model.length, model.title)
+    val percent = remember(offset, end, model.length, model.indexing) { model.readingPercent(offset, end ?: offset) }
+    val found = pages.binarySearch(offset)
+    val pageNumber = (if (found >= 0) found + 1 else -found - 1).coerceAtLeast(1)
+    val numbers = when {
+        continuous -> "${percent}%"
+        pages.isEmpty() -> "—/—  ${percent}%"
+        else -> "${pageNumber}/${pages.size}  ${percent}%"
+    }
+    val color = ink.copy(alpha = ink.alpha * .62f)
+    val style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp)
+    Row(Modifier.fillMaxWidth().padding(horizontal = margin.dp).testTag("reader-footer"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(chapter.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, color = color)
+        Text(numbers, Modifier.testTag("reader-footer-numbers"), maxLines = 1, style = style, color = color)
+    }
+}

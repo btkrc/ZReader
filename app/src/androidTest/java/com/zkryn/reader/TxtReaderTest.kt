@@ -53,7 +53,12 @@ class TxtReaderTest {
                 ui.readerMenu()
                 ui.onNodeWithText("设置").performClick()
                 ui.onNodeWithText("阅读方式：点击翻页").performClick()
-                ui.onNodeWithText("应用").performClick()
+                ui.waitUntil(10000) { runBlocking { context.readingPreferences().first() }.continuous }
+                ui.onNodeWithText("关闭").performClick()
+                ui.waitUntil(15000) {
+                    ui.onAllNodes(hasTestTag("reader-footer-numbers") and hasText("%", substring = true) and
+                        !hasText("/", substring = true)).fetchSemanticsNodes().isNotEmpty()
+                }
                 fun scrollView(view: android.view.View): android.widget.ScrollView? {
                     if (view is android.widget.ScrollView) return view
                     if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
@@ -100,13 +105,27 @@ class TxtReaderTest {
                 ui.readerMenu()
                 ui.onNodeWithText("设置").performClick()
                 ui.onNodeWithText("九宫格点击区域").performClick()
+                val centerZone = ui.onNode(hasAnyAncestor(hasTestTag("tap-zone-4")) and hasClickAction())
+                centerZone.performClick()
+                ui.onNodeWithTag("preference-option-2").performClick()
+                ui.waitUntil(10000) { runBlocking { app.readingPreferences().first() }.zones[4].label == "设置" }
+                centerZone.performClick()
+                ui.onNodeWithTag("preference-option-3").performClick()
                 ui.onNode(hasAnyAncestor(hasTestTag("tap-zone-0")) and hasClickAction()).performClick()
                 ui.onNodeWithTag("preference-option-5").performClick()
                 assertEquals(offset, db.books().find(uri)!!.position)
-                ui.onNodeWithTag("字号").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(28f) }
+                ui.onNodeWithText("应用").assertDoesNotExist()
+                for (size in listOf(22f, 26f, 28f)) {
+                    ui.onNodeWithTag("字号").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(size) }
+                }
                 ui.onNodeWithTag("段距").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(8f) }
                 ui.onNodeWithTag("首行缩进（字）").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(2f) }
-                ui.onNodeWithText("应用").performClick()
+                ui.waitUntil(10000) {
+                    val saved = runBlocking { app.readingPreferences().first() }
+                    saved.size == 28 && saved.paragraphGap == 8 && saved.indent == 2 && saved.zones.first().label == "无操作"
+                }
+                assertEquals(offset, db.books().find(uri)!!.position)
+                ui.onNodeWithText("关闭").performClick()
                 val prefix = text.drop(offset.toInt()).substringBefore('\n').take(12)
                 ui.waitUntil(15000) { ui.onAllNodes(hasAnyAncestor(hasTestTag("paged-body")) and
                     hasText(projectBody(prefix, true, false).text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
@@ -114,7 +133,7 @@ class TxtReaderTest {
                 ActivityScenario.launch<ReaderActivity>(intent).use {
                     ui.awaitReader()
                     ui.readerMenu()
-                ui.onNodeWithText("设置").performClick()
+                    ui.onNodeWithText("设置").performClick()
                     waitForText("字号　28")
                 }
             }
@@ -242,6 +261,38 @@ class TxtReaderTest {
                 openTool("书签")
                 ui.onNodeWithText("删除").performClick()
                 waitForText("还没有书签")
+            }
+        } finally {
+            db.books().remove(uri)
+            db.close()
+            file.delete()
+        }
+    }
+
+    @Test fun footerPageCountTracksChapterWithoutMovingBody() {
+        val file = File.createTempFile("footer-", ".txt", app.cacheDir)
+        val uri = Uri.fromFile(file).toString()
+        val db = ShelfDatabase.open(app)
+        try {
+            file.writeText("第一章 小路\n" + "前面的树林里有一条隐约可见的小路。\n".repeat(190) + "\n第二章 河边\n到河边了。")
+            db.books().add(Book(uri, "页脚测试", 0))
+            ActivityScenario.launch<ReaderActivity>(Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)).use {
+                ui.awaitReader()
+                fun waitForNumber(number: Int) {
+                    ui.waitUntil(20000) {
+                        ui.onAllNodes(hasTestTag("reader-footer-numbers") and hasText("$number/", substring = true))
+                            .fetchSemanticsNodes().isNotEmpty()
+                    }
+                }
+                val body = ui.onNodeWithTag("paged-body")
+                val bounds = body.fetchSemanticsNode().boundsInRoot
+                waitForNumber(1)
+                val footer = ui.onNodeWithTag("reader-footer")
+                assertEquals(bounds.bottom, footer.fetchSemanticsNode().boundsInRoot.top, 1f)
+                assertEquals(bounds, body.fetchSemanticsNode().boundsInRoot)
+                ui.readerNext()
+                waitForNumber(2)
+                assertEquals(bounds, body.fetchSemanticsNode().boundsInRoot)
             }
         } finally {
             db.books().remove(uri)

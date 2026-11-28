@@ -25,8 +25,13 @@ internal fun ChapterRulesDialog(model: ReaderModel, close: () -> Unit) {
         pattern = value
         previews = null
         error = null
+        model.previewRuleChange(value.trim().takeIf { it.length <= 256 && runCatching { Regex(it) }.isSuccess })
     }
-    AlertDialog(onDismissRequest = close, title = { Text("章节识别") }, text = {
+    fun goBack() {
+        model.flushRuleChange()
+        close()
+    }
+    AlertDialog(onDismissRequest = ::goBack, title = { Text("章节识别") }, text = {
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
             Text("留空时自动识别。可用章节样本生成规则，或输入自己的正则。")
             OutlinedTextField(samples, { samples = it.take(1200) }, enabled = !loading,
@@ -68,14 +73,9 @@ internal fun ChapterRulesDialog(model: ReaderModel, close: () -> Unit) {
             }
             TextButton(enabled = valid && !loading && pattern.isNotBlank() &&
                 previews?.any { it.headingLength > 0 } == true, onClick = {
-                model.applyChapterRule(pattern.trim(), global = true)
+                model.addGlobalChapterRule(pattern.trim())
                 close()
             }) { Text("加入全局自动规则库") }
         }
-    }, confirmButton = {
-        TextButton(enabled = valid && !loading, onClick = {
-            model.applyChapterRule(pattern.trim(), global = false)
-            close()
-        }) { Text("仅对本书应用") }
-    }, dismissButton = { TextButton(onClick = close) { Text("返回目录") } })
+    }, confirmButton = { TextButton(onClick = ::goBack) { Text("返回目录") } })
 }

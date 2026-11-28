@@ -2,9 +2,7 @@ package com.zkryn.reader.ui.reader
 
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.text.style.TextIndent
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextGeometricTransform
 
 private const val OPENING = "（［｛《〈「『【〔〖〘〚“‘"
 private const val CLOSING = "，。！？：；、）］｝》〉」』】〕〗〙〛”’…％"
@@ -13,6 +11,9 @@ internal fun keepsPunctuationTogether(text: String, offset: Int): Boolean {
     val after = text.getOrNull(offset) ?: return true
     return before == '\n' || after == '\n' || before !in OPENING && after !in CLOSING
 }
+
+internal fun isCompressiblePunctuation(char: Char): Boolean =
+    char in "，。！？：；、（）［］《》〈〉「」『』【】〔〕“”’"
 
 internal const val WORD_JOINER = '\u2060'
 
@@ -31,9 +32,9 @@ internal class BodyProjection(val text: String, internal val offsets: IntArray) 
 }
 
 /** 只调整显示用的断行与空行，正文存储和阅读位置仍以原字符偏移为准。 */
-internal fun projectBody(raw: String, continuation: Boolean, useCustomIndent: Boolean): BodyProjection {
+internal fun projectBody(raw: String, continuation: Boolean, useCustomIndent: Boolean, indentChars: Int = 0): BodyProjection {
     val output = StringBuilder(raw.length)
-    val offsets = IntArray(raw.length * 2 + 1)
+    val offsets = IntArray(raw.length * (2 + indentChars) + 1)
     var lineStart = 0
     while (lineStart < raw.length) {
         val newline = raw.indexOf('\n', lineStart)
@@ -45,6 +46,10 @@ internal fun projectBody(raw: String, continuation: Boolean, useCustomIndent: Bo
         } else {
             val trimIndent = useCustomIndent && (lineStart > 0 || !continuation)
             val from = if (trimIndent) first else lineStart
+            if (trimIndent && from < lineEnd) repeat(indentChars) {
+                output.append('\u3000')
+                offsets[output.length] = from
+            }
             for (index in from until lineEnd) {
                 val character = raw[index]
                 val previous = raw.getOrNull(index - 1)
@@ -67,55 +72,19 @@ internal data class FormattedBody(val text: AnnotatedString, val offsets: IntArr
 }
 
 internal fun formatBody(raw: String, prefs: ReadingPreferences, continuation: Boolean, headings: List<IntRange> = emptyList()): FormattedBody {
-    val projection = projectBody(raw, continuation, prefs.indent > 0)
-    val body = projection.text
-    if (prefs.indent == 0 && prefs.paragraphGap == 0) {
-        val text = buildAnnotatedString {
-            append(body)
-            for (range in headings) {
-                val from = projection.displayOffset(range.first)
-                val to = projection.displayOffset(range.last + 1)
-                if (from < to) addStyle(SpanStyle(fontWeight = FontWeight.Bold), from, to)
-            }
-        }
-        return FormattedBody(text, projection.offsets)
-    }
-    val offsets = IntArray(body.length * 3 + 1)
-    offsets[0] = projection.sourceOffset(0)
+    val projection = projectBody(raw, continuation, prefs.indent > 0, prefs.indent)
     val text = buildAnnotatedString {
-        var start = 0
-        while (start < body.length) {
-            val newline = body.indexOf('\n', start)
-            val end = if (newline < 0) body.length else newline + 1
-            val indentation = if (start == 0 && continuation) 0 else prefs.indent
-            pushStyle(ParagraphStyle(textIndent = TextIndent((indentation * prefs.size).sp)))
-            for (index in start until end) {
-                append(body[index])
-                offsets[length] = projection.sourceOffset(index + 1)
+        append(projection.text)
+        projection.text.forEachIndexed { index, character ->
+            if (isCompressiblePunctuation(character)) {
+                addStyle(SpanStyle(textGeometricTransform = TextGeometricTransform(scaleX = 0.80f)), index, index + 1)
             }
-            pop()
-            if (end < body.length && prefs.paragraphGap > 0) {
-                pushStyle(ParagraphStyle(lineHeight = prefs.paragraphGap.sp,
-                    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)))
-                pushStyle(SpanStyle(fontSize = 1.sp, letterSpacing = 0.sp))
-                append('\u200b')
-                offsets[length] = projection.sourceOffset(end)
-                append('\n')
-                offsets[length] = projection.sourceOffset(end)
-                pop()
-                pop()
-            }
-            start = end
         }
-    }
-    if (headings.isEmpty()) return FormattedBody(text, offsets)
-    val styled = buildAnnotatedString {
-        append(text)
         for (range in headings) {
-            val from = (0..length).indexOfFirst { offsets[it] >= range.first }
-            val to = (from.coerceAtLeast(0)..length).firstOrNull { offsets[it] >= range.last + 1 }
-            if (from >= 0 && to != null && to > from) addStyle(SpanStyle(fontWeight = FontWeight.Bold), from, to)
+            val from = projection.displayOffset(range.first)
+            val to = projection.displayOffset(range.last + 1)
+            if (from < to) addStyle(SpanStyle(fontWeight = FontWeight.Bold), from, to)
         }
     }
-    return FormattedBody(styled, offsets)
+    return FormattedBody(text, projection.offsets)
 }

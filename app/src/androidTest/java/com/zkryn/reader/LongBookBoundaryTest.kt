@@ -66,7 +66,7 @@ class LongBookBoundaryTest {
                         ui.readerMenu()
                         ui.onNodeWithText("设置").performClick()
                         ui.onNodeWithText("阅读方式：点击翻页").performClick()
-                        ui.onNodeWithText("应用").performClick()
+                        ui.onNodeWithText("关闭").performClick()
                     }
                     var scrollHeight: Int? = null
                     for (chapter in chapters) {

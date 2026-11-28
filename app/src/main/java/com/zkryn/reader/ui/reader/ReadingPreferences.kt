@@ -39,6 +39,7 @@ private val Context.readingStore by preferencesDataStore("reading")
 private val mode = booleanPreferencesKey("continuous")
 private val typesetting = stringPreferencesKey("typesetting")
 private val zonesKey = stringPreferencesKey("zones")
+private val zonesCustomized = booleanPreferencesKey("zones_customized")
 private val eyeKey = booleanPreferencesKey("eye_comfort")
 private val backgroundKey = intPreferencesKey("background_rgb")
 private val textKey = intPreferencesKey("text_rgb")
@@ -56,7 +57,9 @@ internal fun Context.readingPreferences() = readingStore.data.map { data ->
         value(4, defaults.paragraphGap, 0..24), value(5, defaults.horizontalMargin, 0..40),
         value(6, defaults.verticalMargin, 0..32), value(7, defaults.indent, 0..4),
         zones?.takeIf { it.size == 9 }?.let {
-            if (it == defaults.zones.toMutableList().apply { this[4] = TapAction.SETTINGS }) defaults.zones else it
+            if (data[zonesCustomized] != true && it == defaults.zones.toMutableList().apply { this[4] = TapAction.SETTINGS }) {
+                defaults.zones
+            } else it
         } ?: defaults.zones,
         data[eyeKey] ?: false, data[backgroundKey], data[textKey], data[volumeKey] ?: false)
 }
@@ -67,6 +70,7 @@ internal suspend fun Context.saveReadingPreferences(value: ReadingPreferences) {
         data[typesetting] = listOf(value.family, value.size, value.tracking, value.lineGap,
             value.paragraphGap, value.horizontalMargin, value.verticalMargin, value.indent).joinToString(",")
         data[zonesKey] = value.zones.joinToString(",") { it.name }
+        data[zonesCustomized] = true
         data[eyeKey] = value.eyeComfort
         data[volumeKey] = value.volumePages
         if (value.backgroundRgb == null) data.remove(backgroundKey) else data[backgroundKey] = value.backgroundRgb
