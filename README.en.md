@@ -124,7 +124,7 @@ You can also call it **零阅** (Língyuè).
 
 ZReader is built and maintained by Zekalryn, an independent developer.
 
-- Personal blog [zkryn.com](https://zkryn.com)
+- Personal blog [zkryn.com](https://www.zkryn.com)
 - GitHub [btkrc](https://github.com/btkrc)
 
 Copyright © 2026 Zekalryn.
