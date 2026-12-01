@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -31,6 +32,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -44,6 +48,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,6 +59,7 @@ import com.zkryn.reader.data.Book
 import com.zkryn.reader.data.ShelfEntry
 import com.zkryn.reader.ui.SettingWithSeparator
 import com.zkryn.reader.ui.reader.ReaderActivity
+import com.zkryn.reader.ui.theme.LocalNightTheme
 import com.zkryn.reader.ui.theme.LocalThemeMode
 import com.zkryn.reader.ui.theme.ThemeMode
 import java.text.Collator
@@ -165,31 +171,58 @@ internal fun BookshelfScreen(model: ShelfModel, backup: BackupModel) {
     }
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Box(Modifier.fillMaxSize()) {
-            model.backgroundFile?.let { file ->
+            val bitmap = model.backgroundFile?.let { file ->
                 key(file) {
-                    val bitmap by produceState<android.graphics.Bitmap?>(null, file) { value = model.loadBackground(file) }
-                    bitmap?.let { background ->
-                        Image(background.asImageBitmap(), null, Modifier.matchParentSize().testTag("shelf-background"),
-                            contentScale = ContentScale.Crop)
-                        Box(Modifier.matchParentSize().background(
-                            MaterialTheme.colorScheme.surface.copy(alpha = 1f - (maskPreview ?: model.backgroundMask) / 100f)))
-                    }
+                    val loaded by produceState<android.graphics.Bitmap?>(null, file) { value = model.loadBackground(file) }
+                    loaded
                 }
             }
-            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                ShelfToolbar(sort, model::chooseSort, !model.busy, { importing = true }, { settings = true })
+            val colors = MaterialTheme.colorScheme
+            val content = Modifier.fillMaxSize().padding(padding)
+            val panel = if (bitmap != null) {
+                Image(bitmap.asImageBitmap(), null, Modifier.matchParentSize().testTag("shelf-background"),
+                    contentScale = ContentScale.Crop)
+                val shape = RoundedCornerShape(16.dp)
+                val transparency = (maskPreview ?: model.backgroundMask) / 100f
+                val minimumAlpha = if (LocalNightTheme.current) 0.46f else 0.36f
+                content.padding(8.dp).testTag("shelf-panel").clip(shape)
+                    .background(colors.surface.copy(alpha = 1f - transparency * (1f - minimumAlpha)))
+                    .border(1.dp, colors.outlineVariant.copy(alpha = 0.32f), shape)
+                    .padding(horizontal = 8.dp)
+            } else content.padding(horizontal = 16.dp)
+            Column(panel) {
+                ShelfToolbar(sort, model::chooseSort, !model.busy, { importing = true }, { settings = true },
+                    onPanel = bitmap != null)
                 if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (books.isEmpty() && !model.busy) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.bookshelf_empty)) }
                 } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(100.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) {
-                        items(books, key = { it.book.uri }) { entry ->
-                            BookTile(entry, onClick = { open(entry.book) }, onLongClick = { selected = entry.book.uri })
+                    val typography = MaterialTheme.typography
+                    val measurer = rememberTextMeasurer()
+                    val density = LocalDensity.current
+                    val titleHeight = with(density) { measurer.measure("文Ag", typography.bodyMedium).size.height.toDp() }
+                    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                        val columns = GridCells.Adaptive(100.dp)
+                        val gap = 14.dp
+                        val widthPx = with(density) { maxWidth.roundToPx() }
+                        val gapPx = with(density) { gap.roundToPx() }
+                        // 网格会把余数像素分给部分列，封面使用同一个高度。
+                        val cellWidth = with(columns) { density.calculateCrossAxisCellSizes(widthPx, gapPx).min() }
+                        val cardWidth = with(density) { cellWidth.toDp() }
+                        val coverHeight = with(density) { (cellWidth / 0.72f).roundToInt().toDp() }
+                        LazyVerticalGrid(
+                            columns = columns,
+                            modifier = Modifier.fillMaxSize().testTag("shelf-grid"),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                            contentPadding = PaddingValues(vertical = 8.dp)
+                        ) {
+                            items(books, key = { it.book.uri }) { entry ->
+                                Box(contentAlignment = Alignment.TopCenter) {
+                                    BookTile(entry, cardWidth, coverHeight, titleHeight,
+                                        onClick = { open(entry.book) }, onLongClick = { selected = entry.book.uri })
+                                }
+                            }
                         }
                     }
                 }
@@ -395,7 +428,8 @@ private fun ShelfToolbar(
     chooseSort: (ShelfSort) -> Unit,
     canImport: Boolean,
     openImport: () -> Unit,
-    openSettings: () -> Unit
+    openSettings: () -> Unit,
+    onPanel: Boolean
 ) {
     val title = stringResource(R.string.bookshelf)
     val sortLabel = stringResource(R.string.sort)
@@ -416,6 +450,7 @@ private fun ShelfToolbar(
     val sortWidth = maxOf(actionSize, labelWidth(sortLabel) + actionPadding * 2 + 1.dp)
     val settingsWidth = maxOf(actionSize, labelWidth(settingsLabel) + actionPadding * 2 + 1.dp)
     val importWidth = maxOf(58.dp, labelWidth(importLabel) + importPadding * 2 + 1.dp)
+    val actionColor = if (onPanel) MaterialTheme.colorScheme.onSurface else Color.Unspecified
     var sorting by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
@@ -424,7 +459,7 @@ private fun ShelfToolbar(
         val actionsWidth = (if (icons) actionSize * 2 else sortWidth + settingsWidth) + importWidth
         val actions: @Composable () -> Unit = {
             Box {
-                ShelfToolbarAction(sortLabel, R.drawable.ic_shelf_sort, icons, sortWidth, actionPadding) { sorting = true }
+                ShelfToolbarAction(sortLabel, R.drawable.ic_shelf_sort, icons, sortWidth, actionPadding, actionColor) { sorting = true }
                 DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
                     ShelfSort.entries.forEach { option ->
                         DropdownMenuItem(text = {
@@ -435,7 +470,7 @@ private fun ShelfToolbar(
                     }
                 }
             }
-            ShelfToolbarAction(settingsLabel, R.drawable.ic_shelf_settings, icons, settingsWidth, actionPadding, openSettings)
+            ShelfToolbarAction(settingsLabel, R.drawable.ic_shelf_settings, icons, settingsWidth, actionPadding, actionColor, openSettings)
             Button(onClick = openImport, enabled = canImport, modifier = Modifier.width(importWidth),
                 contentPadding = PaddingValues(horizontal = importPadding)) { Text(importLabel) }
         }
@@ -455,13 +490,16 @@ private fun ShelfToolbar(
 }
 
 @Composable
-private fun ShelfToolbarAction(label: String, icon: Int, compact: Boolean, width: Dp, padding: Dp, click: () -> Unit) {
+private fun ShelfToolbarAction(label: String, icon: Int, compact: Boolean, width: Dp, padding: Dp,
+    color: Color, click: () -> Unit) {
     if (compact) {
-        IconButton(onClick = click, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = click, modifier = Modifier.size(48.dp),
+            colors = IconButtonDefaults.iconButtonColors(contentColor = color)) {
             Icon(painterResource(icon), contentDescription = label)
         }
     } else {
         TextButton(onClick = click, modifier = Modifier.width(width),
+            colors = ButtonDefaults.textButtonColors(contentColor = color),
             contentPadding = PaddingValues(horizontal = padding)) { Text(label) }
     }
 }
@@ -469,7 +507,8 @@ private fun ShelfToolbarAction(label: String, icon: Int, compact: Boolean, width
 private val coverColors = listOf(Color(0xff37594f), Color(0xff54506b), Color(0xff75533c), Color(0xff405777))
 
 @Composable
-private fun BookTile(entry: ShelfEntry, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun BookTile(entry: ShelfEntry, cardWidth: Dp, coverHeight: Dp, titleHeight: Dp,
+    onClick: () -> Unit, onLongClick: () -> Unit) {
     val book = entry.book
     val files = LocalContext.current.filesDir
     val cover by produceState<android.graphics.Bitmap?>(null, book.coverFile) {
@@ -478,28 +517,59 @@ private fun BookTile(entry: ShelfEntry, onClick: () -> Unit, onLongClick: () -> 
             android.graphics.BitmapFactory.decodeFile(java.io.File(files, name).path)
         }
     }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.combinedClickable(role = Role.Button, onClickLabel = stringResource(R.string.read_book),
-            onLongClickLabel = stringResource(R.string.manage_book), onLongClick = onLongClick, onClick = onClick)) {
-            Box(
-                Modifier.fillMaxWidth().aspectRatio(0.72f)
-                    .background(coverColors[Math.floorMod(book.uri.hashCode(), coverColors.size)], RoundedCornerShape(8.dp))
-            ) {
-                val image = cover
-                if (image != null) Image(image.asImageBitmap(), contentDescription = null,
-                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else Box(Modifier.fillMaxSize().padding(12.dp)) {
-                    Text(book.title, color = Color.White, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium)
-                    Text(book.format, Modifier.align(Alignment.BottomStart), color = Color.White, style = MaterialTheme.typography.labelSmall)
+    val shape = RoundedCornerShape(8.dp)
+    val colors = MaterialTheme.colorScheme
+    val titleBackground = colors.surface.copy(alpha = if (LocalNightTheme.current) 0.86f else 0.80f)
+    Column(
+        Modifier.width(cardWidth).testTag("shelf-book-tile")
+            .combinedClickable(role = Role.Button, onClickLabel = stringResource(R.string.read_book),
+                onLongClickLabel = stringResource(R.string.manage_book), onLongClick = onLongClick, onClick = onClick)
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(coverHeight).testTag("shelf-book-cover").clip(shape)
+                .background(coverColors[Math.floorMod(book.uri.hashCode(), coverColors.size)])
+        ) {
+            val image = cover
+            if (image != null) Image(image.asImageBitmap(), contentDescription = null,
+                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth().weight(1f).padding(10.dp)) {
+                    if (image == null) Text(book.title, color = Color.White, maxLines = 4,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                }
+                val footer = if (image != null) Modifier.drawWithCache {
+                    val fade = (12.dp.toPx() / size.height.coerceAtLeast(1f)).coerceAtMost(1f)
+                    val shade = Brush.verticalGradient(0f to Color.Transparent,
+                        fade to Color.Black.copy(alpha = 0.56f), 1f to Color.Black.copy(alpha = 0.66f))
+                    onDrawBehind { drawRect(shade) }
+                }.padding(top = 12.dp) else Modifier
+                Column(footer.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    entry.problem?.let {
+                        Text(it, Modifier.background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (book.author.isNotBlank()) Text(book.author, color = Color.White.copy(alpha = 0.96f),
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(book.format, Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(stringResource(R.string.percent, book.progress), color = Color.White,
+                            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
-            Text(book.title, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (book.author.isNotBlank()) Text(book.author, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelMedium)
-            Text(stringResource(R.string.percent, book.progress), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            entry.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium) }
         }
+        Spacer(Modifier.height(2.dp))
+        Text(book.title, Modifier.fillMaxWidth().testTag("shelf-book-title")
+            .background(titleBackground, RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .height(titleHeight),
+            color = colors.onSurface, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

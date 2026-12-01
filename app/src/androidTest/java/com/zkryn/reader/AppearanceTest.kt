@@ -20,6 +20,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.zkryn.reader.data.Book
 import com.zkryn.reader.data.ShelfDatabase
 import com.zkryn.reader.ui.bookshelf.ShelfModel
+import com.zkryn.reader.ui.bookshelf.ShelfSort
 import com.zkryn.reader.ui.reader.ReaderActivity
 import com.zkryn.reader.ui.reader.ReaderModel
 import com.zkryn.reader.ui.reader.ReadingRangeKey
@@ -108,7 +109,36 @@ class AppearanceTest {
         val oldTheme = runBlocking { app.themeModes().first() }
         val file = File.createTempFile("shelf-background-", ".png", app.cacheDir)
         val broken = File.createTempFile("shelf-invalid-", ".png", app.cacheDir)
+        val db = ShelfDatabase.open(app)
+        val withAuthor = Book("pending:${file.name}-author", "卡片对齐一", 0, progress = 37, author = "示例作者")
+        val noAuthor = Book("pending:${file.name}-no-author", "卡片对齐二", 0)
+        fun assertTileHeights() {
+            fun tile(title: String) = hasTestTag("shelf-book-tile") and hasText(title)
+            val first = ui.onNode(tile(withAuthor.title)).getUnclippedBoundsInRoot()
+            val second = ui.onNode(tile(noAuthor.title)).getUnclippedBoundsInRoot()
+            assertEquals(first.bottom.value - first.top.value, second.bottom.value - second.top.value, 0.01f)
+            assertEquals(first.right.value - first.left.value, second.right.value - second.left.value, 0.01f)
+            val inCover = hasAnyAncestor(hasTestTag("shelf-book-cover"))
+            ui.onNode(hasText(withAuthor.author) and inCover, useUnmergedTree = true).assertIsDisplayed()
+            ui.onNode(hasText(app.getString(R.string.percent, 37)) and inCover, useUnmergedTree = true).assertIsDisplayed()
+            val title = ui.onNode(hasText(withAuthor.title) and hasTestTag("shelf-book-title"), useUnmergedTree = true)
+            title.assertIsDisplayed()
+            val cover = ui.onNode(hasTestTag("shelf-book-cover") and hasAnyDescendant(hasText(withAuthor.author)),
+                useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val titleBounds = title.getUnclippedBoundsInRoot()
+            assertEquals(2f, titleBounds.top.value - cover.bottom.value, 0.5f)
+            assertEquals(cover.left.value + cover.right.value, titleBounds.left.value + titleBounds.right.value, 1f)
+        }
+        fun assertWholePanel() {
+            val panel = ui.onNodeWithTag("shelf-panel").getUnclippedBoundsInRoot()
+            val grid = ui.onNodeWithTag("shelf-grid").getUnclippedBoundsInRoot()
+            ui.onNode(hasText("书架") and hasAnyAncestor(hasTestTag("shelf-panel"))).assertIsDisplayed()
+            assertEquals(panel.bottom.value, grid.bottom.value, 1f)
+            assertTileHeights()
+        }
         try {
+            db.books().addImported(withAuthor)
+            db.books().addImported(noAuthor)
             Bitmap.createBitmap(220, 340, Bitmap.Config.ARGB_8888).also { bitmap ->
                 bitmap.eraseColor(android.graphics.Color.CYAN)
                 file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -117,6 +147,13 @@ class AppearanceTest {
             ActivityScenario.launch(MainActivity::class.java).use { scene ->
                 lateinit var model: ShelfModel
                 scene.onActivity { model = ViewModelProvider(it)[ShelfModel::class.java] }
+                ui.waitUntil(10_000) { model.entries.any { it.book.uri == noAuthor.uri } }
+                val oldSort = model.sort
+                scene.onActivity { model.chooseSort(ShelfSort.RECENT) }
+                ui.waitUntil(10_000) { ui.onAllNodes(hasTestTag("shelf-book-tile") and hasText(withAuthor.title))
+                    .fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithTag("shelf-panel").assertDoesNotExist()
+                assertTileHeights()
                 ui.onNodeWithText("设置").performClick()
                 ui.onNodeWithText("夜间模式").performClick()
                 ui.onNodeWithText("夜间模式").assertIsSelected()
@@ -126,6 +163,7 @@ class AppearanceTest {
                     scene.onActivity { model.changeBackground(Uri.fromFile(file)) }
                     ui.waitUntil(10_000) { model.backgroundFile != null && !model.changingBackground }
                     ui.onNodeWithTag("shelf-background").assertIsDisplayed()
+                    assertWholePanel()
                     val first = checkNotNull(model.backgroundFile)
                     scene.onActivity { model.changeBackground(Uri.fromFile(broken)) }
                     ui.waitUntil(10_000) { !model.changingBackground }
@@ -140,14 +178,27 @@ class AppearanceTest {
                     scene.recreate()
                     ui.onNodeWithTag("shelf-background").assertIsDisplayed()
                     assertEquals(37, model.backgroundMask)
+                    scene.onActivity { model.setBackgroundMask(100) }
+                    ui.waitUntil(10_000) { model.backgroundMask == 100 }
+                    assertWholePanel()
+                    runBlocking { app.saveThemeMode(ThemeMode.DAY) }
+                    ui.waitForIdle()
+                    assertWholePanel()
                 } finally {
-                    scene.onActivity { model.changeBackground(null); model.setBackgroundMask(oldMask) }
+                    scene.onActivity {
+                        model.changeBackground(null)
+                        model.setBackgroundMask(oldMask)
+                        model.chooseSort(oldSort)
+                    }
                     ui.waitUntil(10_000) { model.backgroundFile == null && !model.changingBackground }
                     assertTrue(directory.listFiles().isNullOrEmpty())
                 }
             }
         } finally {
             runBlocking { app.saveThemeMode(oldTheme) }
+            db.books().remove(withAuthor.uri)
+            db.books().remove(noAuthor.uri)
+            db.close()
             file.delete()
             broken.delete()
         }

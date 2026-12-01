@@ -37,9 +37,9 @@ ZReader supports Android 8.0 and later.
 
 [Official website (read.zkryn.com)](https://read.zkryn.com)
 
-[GitHub Releases](https://github.com/btkrc/ZReader/releases/latest)
+[GitHub Releases](https://github.com/btkrc/ZReader/releases)
 
-[Gitee Releases](https://gitee.com/btkrc/ZReader/releases/latest)
+[Gitee Releases](https://gitee.com/btkrc/ZReader/releases)
 
 *If Gitee adds a `.zip` extension to the downloaded APK, remove `.zip` and install the APK directly. No extraction is needed.*
 
