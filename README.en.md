@@ -16,6 +16,21 @@ Precise typography, smooth interactions, and a minimalist design keep the focus 
 
 Bringing reading back to its essentials.
 
+## Seamless migration and data recovery
+
+ZReader has a built-in local backup and restore system that lets you move your reading data between devices and relink books from new locations.
+
+- **Reading data migration** covers bookshelf records, reading progress, bookmarks, preferences, custom chapter rules, and the bookshelf background.
+- **SHA-256 file fingerprints** match books by content, so ZReader can relink the original files after they are renamed or moved.
+- **Automatic batch relinking** matches books in a local folder you authorize after restoring a backup, saving you from importing them one at a time.
+- **Protection against duplicate restores** prevents duplicate books and bookmarks and preserves existing reading progress on the device.
+- **Transactional restore** uses integrity checks, a persistent transaction log, and rollback on failure to keep data consistent.
+- **Fully offline** backup and restore requires no account, cloud service, or network connection. You manage the backup files yourself.
+
+Keep your original book files and a backup to carry your reading history forward when you switch devices, reinstall the app, or reorganize your books.
+
+ZReader backups use the `.zreader` extension and a standard ZIP structure. They exclude the original book files and are unencrypted.
+
 ## Download and installation
 
 ZReader supports Android 8.0 and later.
