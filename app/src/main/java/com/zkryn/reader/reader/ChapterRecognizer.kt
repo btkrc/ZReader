@@ -1,3 +1,11 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.reader
 
 /** 仅保存候选标题和分段位置。正文仍由原文件索引提供。 */
@@ -7,44 +15,89 @@ internal class ChapterRecognizer(rule: String, globalRules: List<String>) {
         val hits = ArrayList<Candidate>()
     }
 
-    private val explicit = rule.takeIf { it.isNotBlank() }?.let { Group(Regex(it)) }
+    private val explicit = ChapterRule.compile(rule)?.let { it to Group(null) }
     private val builtIns = listOf(
         Group(Regex(TxtDocument.DEFAULT_RULE)),
         Group(Regex("""^(?:第\s*[$digits]+\s*[章節回卷部篇話集]|(?i:episode|part|book)\s+[$digits]+).*""")),
         Group(Regex("""^[0-9０-９]{1,6}[.、:：]\s*\S.{0,60}$"""), adaptive = true)
     )
-    private val rules = globalRules.distinct().take(32).mapNotNull {
-        runCatching { Group(Regex(it)) }.getOrNull()
+    private val rules = globalRules.distinct().take(32).mapNotNull { text ->
+        ChapterRule.compile(text)?.let { it to Group(null) }
     }
     private val adaptive = LinkedHashMap<String, Group>()
     private val segments = arrayListOf(0L)
     private var previousBlank = true
+    private var pendingVolume: Candidate? = null
+    // 自定义规则匹配完整原行，自动识别只需保留足够的标题候选字符。
+    private val hasCustomRules = explicit != null || rules.isNotEmpty()
+    val lineLimit = if (hasCustomRules) ChapterRule.MAX_LINE else 161
 
     fun boundary(offset: Long) {
         if (offset - segments.last() >= 12_000 && segments.size < 100_000) segments.add(offset)
     }
 
-    fun line(raw: CharSequence, offset: Long) {
+    fun line(raw: CharSequence, offset: Long, truncated: Boolean = false) {
         boundary(offset)
         val blankBefore = previousBlank
-        previousBlank = raw.isBlank()
-        if (previousBlank || raw.length > 160) return
+        previousBlank = !(truncated && hasCustomRules) && raw.isBlank()
+        pendingVolume?.let { if (previousBlank) offerAutomatic(it.chapter.title) { it } }
+        pendingVolume = null
+        if (previousBlank || truncated && hasCustomRules) return
         val first = raw.indexOfFirst { !it.isWhitespace() }
         val head = raw[first]
         if (explicit == null && rules.isEmpty() && head !in "第序楔尾后Cc卷附【［[（(-—EePpBb"
             && !head.isDigit() && head !in "零〇一二三四五六七八九十百千两" && !blankBefore) return
         val title = raw.toString().trim()
-        var candidate: Candidate? = null
-        fun offer(group: Group) {
-            if (group.hits.size >= 100_000) return
-            val match = candidate ?: Candidate(Chapter(title, offset, raw.length),
-                ordinal.find(title)?.value?.let(::numberOf), blankBefore).also { candidate = it }
-            group.hits.add(match)
+        fun candidate(number: Int? = ordinal.find(title)?.value?.let(::numberOf)): Candidate {
+            val preview = title.take(MAX_STORED_TITLE).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
+            return Candidate(Chapter(preview, offset, raw.length), number, blankBefore)
         }
-        explicit?.let { if (it.pattern!!.matches(title)) offer(it); return }
-        for (group in builtIns) if (group.pattern!!.matches(title)) offer(group)
-        for (group in rules) if (group.pattern!!.matches(title)) offer(group)
-        if (title.length > 70 || title.last() in "。！？!?；;") return
+        explicit?.let { (rule, group) ->
+            if (rule.cost(title.length) <= ChapterRule.LINE_BUDGET && rule.matches(title)) offer(group, candidate())
+            return
+        }
+        var customCandidate: Candidate? = null
+        var budget = ChapterRule.LINE_BUDGET
+        for ((rule, group) in rules) {
+            val cost = rule.cost(title.length)
+            if (cost > budget) continue
+            budget -= cost
+            if (rule.matches(title)) {
+                val matched = customCandidate ?: candidate().also { customCandidate = it }
+                offer(group, matched)
+            }
+        }
+        if (raw.length > 160 || title.length > 64) return
+        val heading = numberedPrefix.find(title)
+        val tail = if (heading == null) title else title.substring(heading.range.last + 1)
+        val label = tail.trimStart()
+        val volume = heading?.groupValues?.get(1) == "卷"
+        val nestedChapter = if (volume) chapterAfterVolume.find(label) else null
+        if (volume && nestedChapter == null &&
+            (title.length > 40 || volumeNarration.containsMatchIn(label))) return
+        if (heading != null && label.firstOrNull()?.let { it in "，,。；;！？!?" } == true &&
+            label.dropWhile { it in "，,。；;！？!?" }.isNotBlank()) return
+        if (looksLikeProse(label)) return
+
+        // 紧连卷号的字串容易混入正文，只在至少一侧有空行时接受。
+        if (volume && nestedChapter == null && !blankBefore && tail.firstOrNull()?.isLetterOrDigit() == true) {
+            pendingVolume = candidate()
+        } else offerAutomatic(title) {
+            if (nestedChapter == null) candidate() else candidate(numberOf(nestedChapter.groupValues[1]))
+        }
+    }
+
+    private fun offer(group: Group, candidate: Candidate) {
+        if (group.hits.size < 100_000) group.hits.add(candidate)
+    }
+
+    private inline fun offerAutomatic(title: String, create: () -> Candidate) {
+        var matched: Candidate? = null
+        for (group in builtIns) if (group.pattern!!.matches(title)) {
+            val candidate = matched ?: create().also { matched = it }
+            offer(group, candidate)
+        }
+        if (title.last() in "。！？!?；;") return
         val match = adaptiveHeading.matchEntire(title) ?: return
         val prefix = match.groupValues[1]
         val suffix = match.groupValues[3]
@@ -53,12 +106,12 @@ internal class ChapterRecognizer(rule: String, globalRules: List<String>) {
         val group = adaptive[key] ?: if (adaptive.size < 32) Group(null, adaptive = true).also {
             adaptive[key] = it
         } else return
-        offer(group)
+        offer(group, matched ?: create())
     }
 
     fun result(length: Long, complete: Boolean): List<Chapter> {
-        val selected = if (explicit != null) explicit.hits else {
-            val conventional = (builtIns + rules).maxByOrNull { score(it, length) }
+        val selected = if (explicit != null) explicit.second.hits else {
+            val conventional = (builtIns + rules.map { it.second }).maxByOrNull { score(it, length) }
             if (conventional != null && score(conventional, length) >= 4) conventional.hits
             else adaptive.values.maxByOrNull { score(it, length) }?.takeIf { score(it, length) >= 7 }?.hits
         }
@@ -89,9 +142,20 @@ internal class ChapterRecognizer(rule: String, globalRules: List<String>) {
     }
 
     companion object {
+        const val MAX_STORED_TITLE = 160
         private const val digits = "0-9０-９零〇一二三四五六七八九十百千万两"
         private val ordinal = Regex("[$digits]+")
+        private val numberedPrefix = Regex("""^第\s*[$digits]+\s*([章节節回卷篇話话集]|部分?)""")
+        private val chapterAfterVolume = Regex("""第\s*([$digits]+)\s*[章节節回]""")
+        private val volumeNarration = Regex("""^(?:(?:已经|终于|即将|正式)?(?:结束了|结束(?=$|[，,。！？!；;\s])|完结了|开始了|写完了|到此为止))""")
         private val adaptiveHeading = Regex("""^([^$digits]{0,12}?)([$digits]{1,12})([\s.、:：章回集话卷幕节篇)）】\-—]*)(?:.{0,52})$""")
+
+        private fun looksLikeProse(label: String): Boolean {
+            val phrase = label.trimEnd { it.isWhitespace() || it in "。！？!?；;…）)”’」』" }
+            if (phrase.length < 20) return false
+            if (phrase.any { it == '。' || it == '；' || it == ';' }) return true
+            return phrase.length >= 26 && phrase.count { it in "，,！？!?" } >= 2
+        }
 
         private fun numberOf(raw: String): Int? {
             val decimals = raw.map { Character.digit(it, 10) }

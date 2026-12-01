@@ -1,3 +1,11 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 plugins {
     id("com.google.devtools.ksp") version "2.3.9"
     alias(libs.plugins.android.application)
@@ -20,6 +28,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    androidResources {
+        localeFilters += listOf("en", "b+zh+Hans", "zh-rCN")
+    }
+
     buildTypes {
         release {
             optimization {
@@ -38,6 +50,7 @@ android {
 }
 
 dependencies {
+    implementation("com.google.re2j:re2j:1.8")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("androidx.room:room-runtime:2.8.4")
     ksp("androidx.room:room-compiler:2.8.4")

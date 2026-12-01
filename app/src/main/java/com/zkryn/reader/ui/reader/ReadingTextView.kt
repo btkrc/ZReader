@@ -1,9 +1,18 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.ui.reader
 
 import android.content.Context
 import android.graphics.Canvas
 import android.view.View
 import com.zkryn.reader.reader.EpubDecoration
+import com.zkryn.reader.reader.SearchMatches
 import kotlin.math.ceil
 
 /** 连续滚动只布局当前正文窗口，复用分页的行坐标和绘制路径。 */
@@ -14,6 +23,17 @@ internal class ReadingTextView(context: Context) : View(context) {
         set(value) { if (field != value) { field = value; invalidate() } }
     private var engine: ChineseLayout? = null
     private var raw = ""
+    var sourceOffset = 0L
+    var searchMatches: SearchMatches? = null
+        private set
+    private var hitColor = 0
+
+    fun setSearchHits(matches: SearchMatches?, color: Int) {
+        if (searchMatches === matches && hitColor == color) return
+        searchMatches = matches
+        hitColor = color
+        invalidate()
+    }
     private var continuation = false
     private var headings = emptyList<IntRange>()
     private var decoration: ((Int) -> EpubDecoration?)? = null
@@ -48,6 +68,7 @@ internal class ReadingTextView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
         plan.draw(canvas, ink)
+        searchMatches?.let { plan.drawSearchHits(canvas, raw, sourceOffset, it, hitColor) }
         canvas.restore()
     }
 }

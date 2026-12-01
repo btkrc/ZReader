@@ -1,16 +1,34 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.zkryn.reader.data.Book
+import com.zkryn.reader.data.Bookmark
 import com.zkryn.reader.data.ShelfDatabase
 import com.zkryn.reader.ui.reader.ReaderActivity
+import com.zkryn.reader.ui.reader.ContinuousText
+import com.zkryn.reader.ui.reader.ReadingTextView
+import com.zkryn.reader.ui.reader.ReadingRangeKey
 import com.zkryn.reader.ui.reader.projectBody
 import com.zkryn.reader.ui.reader.ReadingPreferences
+import com.zkryn.reader.ui.reader.TapAction
+import com.zkryn.reader.ui.reader.lastBodySearch
+import com.zkryn.reader.ui.reader.saveLastBodySearch
 import com.zkryn.reader.ui.reader.saveReadingPreferences
 import com.zkryn.reader.ui.reader.readingPreferences
 import kotlinx.coroutines.runBlocking
@@ -36,6 +54,9 @@ class TxtReaderTest {
     private fun waitForText(label: String) {
         ui.waitUntil(15000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
     }
+
+    private fun pressSystemBack() = InstrumentationRegistry.getInstrumentation()
+        .sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
 
     @Test fun savedIndentOverridesTheNewDefault() = runBlocking {
         assertEquals(2, ReadingPreferences().indent)
@@ -104,7 +125,7 @@ class TxtReaderTest {
         try {
             val text = (0..500).joinToString("\n") { "正文第${it}段，测试（禁则）、字距与缩进。" }
             val customized = ReadingPreferences(family = 3, size = 19, tracking = 2, lineGap = 12,
-                paragraphGap = 5, horizontalMargin = 14, verticalMargin = 10, indent = 1,
+                paragraphGap = 5, horizontalMargin = 14, topMargin = 10, bottomMargin = 10, indent = 1,
                 backgroundRgb = 0xddc090, textRgb = 0x3e3422, volumePages = true)
             runBlocking { app.saveReadingPreferences(customized) }
             file.writeText(text)
@@ -120,7 +141,7 @@ class TxtReaderTest {
                 val centerZone = ui.onNode(hasAnyAncestor(hasTestTag("tap-zone-4")) and hasClickAction())
                 centerZone.performClick()
                 ui.onNodeWithTag("preference-option-2").performClick()
-                ui.waitUntil(10000) { runBlocking { app.readingPreferences().first() }.zones[4].label == "设置" }
+                ui.waitUntil(10000) { runBlocking { app.readingPreferences().first() }.zones[4] == TapAction.SETTINGS }
                 centerZone.performClick()
                 ui.onNodeWithTag("preference-option-3").performClick()
                 ui.onNode(hasAnyAncestor(hasTestTag("tap-zone-0")) and hasClickAction()).performClick()
@@ -135,46 +156,101 @@ class TxtReaderTest {
                 }
                 ui.onNodeWithTag("段距").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(8f) }
                 ui.onNodeWithTag("首行缩进（字）").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(2f) }
+                ui.onNodeWithTag("上边距").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(18f) }
+                ui.onNodeWithTag("下边距").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(25f) }
                 ui.waitUntil(10000) {
                     val saved = runBlocking { app.readingPreferences().first() }
-                    saved.size == 28 && saved.paragraphGap == 8 && saved.indent == 2 && saved.zones.first().label == "无操作"
+                    saved.size == 28 && saved.paragraphGap == 8 && saved.indent == 2 &&
+                        saved.topMargin == 18 && saved.bottomMargin == 25 && saved.zones.first() == TapAction.NONE
                 }
-                assertEquals(offset, db.books().find(uri)!!.position)
                 ui.onNodeWithText("关闭").performClick()
-                val prefix = text.drop(offset.toInt()).substringBefore('\n').take(12)
-                ui.waitUntil(15000) { ui.onAllNodes(hasAnyAncestor(hasTestTag("paged-body")) and
-                    hasText(projectBody(prefix, true, false).text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
-                assertEquals(offset, db.books().find(uri)!!.position)
+                val body = ui.onNodeWithTag("paged-body")
+                fun range() = body.fetchSemanticsNode().config.getOrNull(ReadingRangeKey)
+                ui.waitUntil(15000) { range()?.contains(offset) == true }
+                val reflowedStart = checkNotNull(range()).first
+                ui.waitUntil(10000) { db.books().find(uri)!!.position == reflowedStart }
                 ActivityScenario.launch<ReaderActivity>(intent).use {
                     ui.awaitReader()
                     ui.readerMenu()
                     ui.onNodeWithText("排版").performClick()
-                    waitForText("字号　28")
+                    fun waitForSize(expected: Int) {
+                        val slider = hasTestTag(app.getString(R.string.font_size)) and
+                            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo,
+                                androidx.compose.ui.semantics.ProgressBarRangeInfo(expected.toFloat(), 14f..36f, 21))
+                        ui.waitUntil(15000) { ui.onAllNodes(slider).fetchSemanticsNodes().isNotEmpty() }
+                    }
+                    waitForSize(28)
                     ui.onNodeWithText("恢复默认").performClick()
                     ui.onNodeWithText("取消").performClick()
-                    waitForText("字号　28")
+                    waitForSize(28)
                     assertEquals(28, runBlocking { app.readingPreferences().first().size })
 
                     ui.onNodeWithText("恢复默认").performClick()
                     ui.onNodeWithText("恢复").performClick()
-                    waitForText("字号　22")
+                    waitForSize(22)
                     ui.waitUntil(10000) {
                         val saved = runBlocking { app.readingPreferences().first() }
                         saved == ReadingPreferences(zones = saved.zones, backgroundRgb = customized.backgroundRgb,
                             textRgb = customized.textRgb, volumePages = true)
                     }
-                    assertEquals(offset, db.books().find(uri)!!.position)
                     ui.onNodeWithText("关闭").performClick()
-                    ui.waitUntil(15000) { ui.onAllNodes(hasAnyAncestor(hasTestTag("paged-body")) and
-                        hasText(projectBody(prefix, true, false).text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
-                    assertEquals(offset, db.books().find(uri)!!.position)
+                    ui.waitUntil(15000) { range()?.contains(reflowedStart) == true }
                 }
             }
             val saved = runBlocking { app.readingPreferences().first() }
             assertEquals(22, saved.size)
             assertEquals(0, saved.paragraphGap)
             assertEquals(2, saved.indent)
-            assertEquals("无操作", saved.zones.first().label)
+            assertEquals(TapAction.NONE, saved.zones.first())
+        } finally {
+            db.books().remove(uri)
+            db.close()
+            file.delete()
+        }
+    }
+
+    @Test fun reflowBackToChapterStartReusesForwardPageBoundaries() {
+        val file = File.createTempFile("chapter-reflow-", ".txt", app.cacheDir)
+        val uri = Uri.fromFile(file).toString()
+        val db = ShelfDatabase.open(app)
+        val firstChapter = "第一章 山路\n" + (1..600).joinToString("\n", postfix = "\n") {
+            "第${it}段 山路穿过竹林，溪水绕过山石。"
+        }
+        try {
+            file.writeText(firstChapter + "第二章 河岸\n" + "河水漫过木桥。\n".repeat(80))
+            db.books().add(Book(uri, "章节回翻测试", 0))
+            ActivityScenario.launch<ReaderActivity>(Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)).use {
+                ui.awaitReader()
+                val body = ui.onNodeWithTag("paged-body")
+                fun range() = body.fetchSemanticsNode().config.getOrNull(ReadingRangeKey)
+                repeat(12) {
+                    val before = checkNotNull(range())
+                    ui.readerNext()
+                    ui.waitUntil(15000) { range()?.first == before.last + 1 }
+                }
+                val anchor = checkNotNull(range()).first
+                ui.readerMenu()
+                ui.onNodeWithText("排版").performClick()
+                for ((name, value) in listOf("字号" to 27f, "上边距" to 24f, "下边距" to 2f)) {
+                    ui.onNodeWithTag(name).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(value) }
+                }
+                ui.onNodeWithText("关闭").performClick()
+                val started = android.os.SystemClock.elapsedRealtime()
+                ui.waitUntil(15000) { range()?.contains(anchor) == true }
+                android.util.Log.i("ChapterReflowTest", "中段排版恢复等待 ${android.os.SystemClock.elapsedRealtime() - started} ms")
+                var page = checkNotNull(range())
+                var turns = 0
+                while (page.first > 0 && turns++ < 60) {
+                    val before = page
+                    body.performTouchInput { click(androidx.compose.ui.geometry.Offset(width * .1f, centerY)) }
+                    ui.waitUntil(15000) { range()?.last == before.first - 1 }
+                    page = checkNotNull(range())
+                }
+                assertEquals(0L, page.first)
+                assertTrue("章首页应包含标题和正文", page.last > firstChapter.indexOf('\n') + 30)
+                ui.readerNext()
+                ui.waitUntil(15000) { range()?.first == page.last + 1 }
+            }
         } finally {
             db.books().remove(uri)
             db.close()
@@ -244,13 +320,136 @@ class TxtReaderTest {
         }
     }
 
+    @Test fun continuousSearchCentersMatchAfterEachJump() {
+        val file = File.createTempFile("continuous-search-", ".txt", app.cacheDir)
+        val uri = Uri.fromFile(file).toString()
+        val db = ShelfDatabase.open(app)
+        val priorQuery = runBlocking { app.lastBodySearch() }
+        fun findBody(view: android.view.View): ContinuousText? {
+            if (view is ContinuousText) return view
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                findBody(view.getChildAt(i))?.let { return it }
+            }
+            return null
+        }
+        try {
+            val context = "石板路通往山间。\n".repeat(160)
+            val text = "第一章 山路\n${context}山间明灯。\n${context}山间明灯。\n$context"
+            file.writeText(text)
+            db.books().add(Book(uri, "连续搜索测试", 0))
+            runBlocking { app.saveReadingPreferences(ReadingPreferences(continuous = true)) }
+            ActivityScenario.launch<ReaderActivity>(Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)).use { scene ->
+                ui.waitUntil(15_000) { ui.onAllNodesWithTag("continuous-body").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithTag("continuous-body").performTouchInput { click(center) }
+                ui.onNodeWithText("搜索").performClick()
+                ui.onNodeWithText("关键词").performTextReplacement("山间明灯")
+                ui.onNodeWithText("搜索").performClick()
+                waitForText("共 2 条结果")
+                fun assertCentered(offset: Int) {
+                    ui.waitUntil(15_000) {
+                        var centered = false
+                        scene.onActivity { activity ->
+                            val view = findBody(activity.window.decorView) ?: return@onActivity
+                            val body = view.getChildAt(0) as ReadingTextView
+                            val row = body.plan.rows.firstOrNull { offset.toLong() in
+                                (body.sourceOffset + it.start) until (body.sourceOffset + it.end) } ?: return@onActivity
+                            centered = kotlin.math.abs(row.baseline + body.paddingTop - view.scrollY - view.height / 2f) < view.height * .1f
+                        }
+                        centered
+                    }
+                }
+                ui.onNodeWithTag("search-match-0").performClick()
+                assertCentered(text.indexOf("山间明灯"))
+                ui.onNodeWithTag("next-search-match").performClick()
+                assertCentered(text.lastIndexOf("山间明灯"))
+                ui.onNodeWithTag("continuous-body").performTouchInput { swipeDown() }
+                ui.onNodeWithText("返回搜索").performClick()
+                ui.onNodeWithTag("search-match-1").performClick()
+                assertCentered(text.lastIndexOf("山间明灯"))
+                assertEquals(0L, db.books().find(uri)!!.position)
+            }
+        } finally {
+            runBlocking { app.saveLastBodySearch(priorQuery) }
+            db.books().remove(uri)
+            db.close()
+            file.delete()
+        }
+    }
+
+    @Test fun chapterAndBookmarkSwipesKeepBothListPositions() {
+        val file = File.createTempFile("directory-swipe-", ".txt", app.cacheDir)
+        val uri = Uri.fromFile(file).toString()
+        val db = ShelfDatabase.open(app)
+        try {
+            file.writeText((1..40).joinToString("\n") { "第${it}章 山路\n" + "石板路通往山间。".repeat(36) })
+            db.books().add(Book(uri, "目录滑动测试", 0))
+            val intent = Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)
+            fun openDirectory() {
+                ui.awaitReader()
+                ui.readerMenu()
+                ui.onNodeWithText("目录").performClick()
+                waitForText("第1章 山路")
+                ui.onNode(hasText("第1章 山路") and isSelected()).assertIsDisplayed()
+            }
+            val tabs = ui.onNodeWithTag("contents-tabs")
+            val close = ui.onNodeWithText("关闭")
+            ActivityScenario.launch<ReaderActivity>(intent).use {
+                openDirectory()
+                val dialogBounds = tabs.fetchSemanticsNode().boundsInRoot
+                val closeBounds = close.fetchSemanticsNode().boundsInRoot
+                ui.onNodeWithText("书签").performClick()
+                waitForText("还没有书签")
+                assertEquals(dialogBounds, tabs.fetchSemanticsNode().boundsInRoot)
+                assertEquals(closeBounds, close.fetchSemanticsNode().boundsInRoot)
+            }
+            runBlocking { for (i in 1..40) db.bookmarks().add(Bookmark(uri, i.toLong(), "书签位置 $i")) }
+            ActivityScenario.launch<ReaderActivity>(intent).use {
+                openDirectory()
+                val dialogBounds = tabs.fetchSemanticsNode().boundsInRoot
+                val closeBounds = close.fetchSemanticsNode().boundsInRoot
+                val chapters = ui.onNodeWithTag("chapter-list")
+                val bookmarks = ui.onNodeWithTag("bookmark-list")
+                chapters.performTouchInput { swipeUp() }
+                ui.onNode(hasText("章节") and isSelected()).assertIsDisplayed()
+                val fastScroll = ui.onNodeWithTag("chapter-fast-scroll")
+                fastScroll.performTouchInput { swipeDown() }
+                waitForText("第40章 山路")
+                ui.onNode(hasText("章节") and isSelected()).assertIsDisplayed()
+                chapters.performScrollToIndex(24)
+                val chapter = ui.onNodeWithText("第25章 山路")
+                val chapterTop = chapter.fetchSemanticsNode().boundsInRoot.top
+                chapters.performTouchInput { swipeLeft() }
+                waitForText("删除")
+                assertEquals(dialogBounds, tabs.fetchSemanticsNode().boundsInRoot)
+                assertEquals(closeBounds, close.fetchSemanticsNode().boundsInRoot)
+                bookmarks.performScrollToIndex(24)
+                val bookmark = ui.onNodeWithText("书签位置 25")
+                val bookmarkTop = bookmark.fetchSemanticsNode().boundsInRoot.top
+                bookmarks.performTouchInput { swipeRight() }
+                assertEquals(chapterTop, chapter.fetchSemanticsNode().boundsInRoot.top, 1f)
+                ui.onNodeWithText("书签").performClick()
+                assertEquals(bookmarkTop, bookmark.fetchSemanticsNode().boundsInRoot.top, 1f)
+                close.performClick()
+                openDirectory()
+            }
+        } finally {
+            db.books().remove(uri)
+            db.close()
+            file.delete()
+        }
+    }
+
     @Test fun volumeSearchProgressAndBookmarks() {
         val context = app
         val file = File.createTempFile("reading-tools-", ".txt", context.cacheDir)
         val uri = Uri.fromFile(file).toString()
         val db = ShelfDatabase.open(context)
-        val text = "第一章 山风\n" + "山风吹来。".repeat(500) + "\n第二章 江水\n三色琥珀\n" + "江水东流。".repeat(500)
+        val priorQuery = runBlocking { context.lastBodySearch() }
+        val contextLines = "江水东流，经过岸边的树林。\n".repeat(80)
+        val text = "第一章 山风\n" + "山风吹来。".repeat(500) + "\n第二章 江水\n" + contextLines +
+            "三色琥珀\n" + contextLines + "\n第三章 江岸\n" + contextLines + "三色琥珀落在岸边。"
         val target = text.indexOf("三色琥珀").toLong()
+        val last = text.lastIndexOf("三色琥珀").toLong()
         try {
             runBlocking {
                 val prefs = ReadingPreferences(backgroundRgb = 0xefdcb0,
@@ -269,48 +468,97 @@ class TxtReaderTest {
                     it.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key))
                 }
                 ui.waitUntil(15000) { db.books().find(uri)!!.position > 0 }
-                fun openTool(label: String) {
+                val origin = db.books().find(uri)!!.position
+                val body = ui.onNodeWithTag("paged-body")
+                fun range() = body.fetchSemanticsNode().config[ReadingRangeKey]
+                fun assertCentered(offset: Long) {
+                    val viewport = body.fetchSemanticsNode()
+                    val start = viewport.config[ReadingRangeKey].first
+                    val content = ui.onNode(hasAnyAncestor(hasTestTag("paged-body")) and
+                        SemanticsMatcher.keyIsDefined(com.zkryn.reader.ui.reader.PageRowsKey)).fetchSemanticsNode()
+                    val rows = content.config[com.zkryn.reader.ui.reader.PageRowsKey]
+                    val index = rows.indexOfFirst { offset in (start + it.start) until (start + it.end) }
+                    assertTrue("应包含命中行", index > 0)
+                    val row = rows[index]
+                    val center = content.boundsInRoot.top + (row.top + row.bottom) / 2f +
+                        index * content.config[com.zkryn.reader.ui.reader.PageLineGapKey]
+                    assertEquals(viewport.boundsInRoot.center.y, center, viewport.boundsInRoot.height * .15f)
+                }
+                fun openMenu() {
                     ui.awaitReader()
                     val click = androidx.compose.ui.semantics.SemanticsActions.OnClick
-                    ui.onNodeWithTag("paged-body").performSemanticsAction(click) { it() }
-                    ui.onNodeWithText("更多").performSemanticsAction(click) { it() }
-                    waitForText("阅读工具")
-                    ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog())).performSemanticsAction(click) { it() }
-                    waitForText(if (label == "书签") "添加当前位置" else label)
+                    body.performSemanticsAction(click) { it() }
                 }
-                openTool("正文搜索")
-                ui.onNodeWithText("关键词").performTextInput("三色琥珀")
+                fun openBookmarks() {
+                    openMenu()
+                    ui.onNodeWithText("目录").performClick()
+                    val tabs = ui.onNodeWithTag("contents-tabs")
+                    tabs.performTouchInput { swipeLeft() }
+                    ui.onNode(hasText("书签") and isSelected()).assertIsDisplayed()
+                    tabs.performTouchInput { swipeRight() }
+                    ui.onNode(hasText("章节") and isSelected()).assertIsDisplayed()
+                    ui.onNodeWithText("书签").performClick()
+                }
+                openMenu()
                 ui.onNodeWithText("搜索").performClick()
-                val result = hasText("三色琥珀", substring = true) and hasClickAction() and
-                    !SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.SetText)
-                ui.waitUntil(15000) { ui.onAllNodes(result).fetchSemanticsNodes().isNotEmpty() }
-                ui.onNode(result).performClick()
-                ui.waitUntil(15000) { db.books().find(uri)!!.position == target }
-                openTool("书签")
-                ui.onNodeWithText("添加当前位置")
-                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() }
-                val bookmark = hasText("三色琥珀", substring = true) and hasClickAction() and hasAnyAncestor(isDialog())
-                ui.waitUntil(15000) { runBlocking { db.bookmarks().list(uri).first().any { it.position == target } } }
-                ui.waitUntil(15000) { ui.onAllNodes(bookmark).fetchSemanticsNodes().isNotEmpty() }
-                ui.onNodeWithText("关闭").performClick()
+                ui.onNodeWithText("关键词").performTextReplacement("三色琥珀")
+                ui.onNodeWithText("搜索").performClick()
+                waitForText("共 2 条结果")
+                ui.onNodeWithTag("search-match-0").performClick()
                 ui.awaitReader()
-                ui.readerMenu()
-                ui.onNodeWithText("上一章").performClick()
-                ui.waitUntil(15000) { db.books().find(uri)!!.position == 0L }
-                openTool("书签")
+                assertCentered(target)
+                val pixels = body.captureToImage().toPixelMap()
+                assertTrue("正文应绘制红色命中标记", (0 until pixels.height).any { y ->
+                    (0 until pixels.width).any { x ->
+                        val color = pixels[x, y]
+                        color.red > .55f && color.red > color.green * 1.65f && color.red > color.blue * 1.65f
+                    }
+                })
+                assertEquals(origin, db.books().find(uri)!!.position)
+                ui.onNodeWithTag("previous-search-match").assertIsNotEnabled()
+                ui.onNodeWithTag("next-search-match").performClick()
+                ui.awaitReader()
+                assertCentered(last)
+                assertEquals(text.length - 1L, range().last)
+                ui.onNodeWithTag("next-search-match").assertIsNotEnabled()
+                ui.onNodeWithTag("previous-search-match").performClick()
+                ui.awaitReader()
+                assertCentered(target)
+                val bookmarkPosition = range().first
+                assertEquals(origin, db.books().find(uri)!!.position)
+                openMenu()
+                ui.onNodeWithText("搜索").performClick()
+                waitForText("共 2 条结果")
+                pressSystemBack()
+                ui.onNodeWithText("恢复原进度").assertDoesNotExist()
+                openMenu()
+                ui.onNodeWithText("添加书签").performClick()
+                waitForText("已添加书签")
+                ui.onNodeWithTag("reader-menu-top").assertIsDisplayed()
+                val savedBookmark = runBlocking { db.bookmarks().list(uri).first().single() }
+                assertEquals(bookmarkPosition, savedBookmark.position)
+                val bookmark = hasText(savedBookmark.excerpt) and hasClickAction() and hasAnyAncestor(isDialog())
+                scene.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                ui.onNodeWithTag("reader-menu-top").assertDoesNotExist()
+                pressSystemBack()
+                waitForText("恢复原进度")
+                ui.onNodeWithText("恢复原进度").performClick()
+                ui.awaitReader()
+                assertTrue(origin in range())
+                ui.onNodeWithTag("previous-search-match").assertDoesNotExist()
+                openBookmarks()
                 ui.waitUntil(15000) { ui.onAllNodes(bookmark).fetchSemanticsNodes().isNotEmpty() }
                 ui.onNode(bookmark).performClick()
-                ui.waitUntil(15000) { db.books().find(uri)!!.position == target }
-                ui.awaitReader()
-                ui.waitUntil(15000) { ui.onAllNodesWithText("书签").fetchSemanticsNodes().isEmpty() }
-                openTool("书签")
-                assertTrue(runBlocking { db.bookmarks().list(uri).first().any { it.position == target } })
+                ui.waitUntil(15000) { db.books().find(uri)!!.position == bookmarkPosition }
+                openBookmarks()
+                assertTrue(runBlocking { db.bookmarks().list(uri).first().any { it.position == bookmarkPosition } })
                 val deleteBookmark = hasText("删除") and hasClickAction() and hasAnyAncestor(isDialog())
                 ui.waitUntil(15000) { ui.onAllNodes(deleteBookmark).fetchSemanticsNodes().isNotEmpty() }
                 ui.onNode(deleteBookmark).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() }
                 waitForText("还没有书签")
             }
         } finally {
+            runBlocking { context.saveLastBodySearch(priorQuery) }
             db.books().remove(uri)
             db.close()
             file.delete()
@@ -363,6 +611,95 @@ class TxtReaderTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun searchListRestoresScrollAfterOpeningResult() {
+        val file = File.createTempFile("search-list-", ".txt", app.cacheDir)
+        val uri = Uri.fromFile(file).toString()
+        val db = ShelfDatabase.open(app)
+        val priorQuery = runBlocking { app.lastBodySearch() }
+        try {
+            runBlocking { app.saveLastBodySearch("初始搜索词") }
+            file.writeText("第一章 山路\n" + (1..60).joinToString("\n") { "夜桥。石板路经过第 ${it} 户人家。" })
+            db.books().add(Book(uri, "搜索列表测试", 0))
+            val intent = Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)
+            ActivityScenario.launch<ReaderActivity>(intent).use {
+                ui.awaitReader()
+                ui.readerMenu()
+                ui.onNodeWithText("搜索").performClick()
+                waitForText("初始搜索词")
+                ui.onNodeWithTag("search-results").assertDoesNotExist()
+                val input = ui.onNodeWithText("关键词")
+                input.performTextReplacement("夜桥")
+                input.performImeAction()
+                waitForText("共 60 条结果")
+                ui.onNodeWithTag("search-fast-scroll").performTouchInput {
+                    swipe(topCenter, bottomCenter)
+                }
+                ui.onNodeWithTag("search-match-59").assertIsDisplayed()
+                ui.onNodeWithTag("search-results").performScrollToIndex(30)
+                val anchor = ui.onNodeWithTag("search-match-30")
+                val top = anchor.fetchSemanticsNode().boundsInRoot.top
+                anchor.performClick()
+                ui.awaitReader()
+                val body = ui.onNodeWithTag("paged-body")
+                val temporary = body.fetchSemanticsNode().config[ReadingRangeKey]
+                val origin = db.books().find(uri)!!.position
+                assertTrue(temporary.first > origin)
+                ui.onNodeWithText("返回搜索").performClick()
+                waitForText("共 60 条结果")
+                ui.onNodeWithText("恢复原进度").assertDoesNotExist()
+                ui.onNodeWithText("夜桥").assertIsDisplayed()
+                anchor.assertIsDisplayed()
+                assertEquals(top, anchor.fetchSemanticsNode().boundsInRoot.top, 1f)
+                pressSystemBack()
+                ui.awaitReader()
+                assertEquals(temporary, body.fetchSemanticsNode().config[ReadingRangeKey])
+                assertEquals(origin, db.books().find(uri)!!.position)
+                ui.onNodeWithText("退出搜索").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                waitForText("恢复原进度")
+                pressSystemBack()
+                ui.waitUntil(15_000) { ui.onAllNodesWithText("恢复原进度").fetchSemanticsNodes().isEmpty() }
+                ui.onNodeWithText("返回搜索").performClick()
+                input.performTextReplacement("尚未提交")
+                pressSystemBack()
+                assertEquals("夜桥", runBlocking { app.lastBodySearch() })
+                ui.onNodeWithText("返回搜索").performClick()
+                waitForText("夜桥")
+                anchor.assertIsDisplayed()
+                ui.onNodeWithText("退出搜索").performClick()
+                ui.onNodeWithText("恢复原进度").assertIsDisplayed()
+                pressSystemBack()
+                anchor.assertIsDisplayed()
+                ui.onNodeWithText("退出搜索").performClick()
+                ui.onNodeWithText("保留当前位置").performClick()
+                ui.awaitReader()
+                ui.waitUntil(15000) { db.books().find(uri)!!.position == temporary.first }
+                ui.onNodeWithText("返回搜索").assertDoesNotExist()
+            }
+            ActivityScenario.launch<ReaderActivity>(intent).use {
+                ui.awaitReader()
+                ui.readerMenu()
+                ui.onNodeWithText("搜索").performClick()
+                waitForText("夜桥")
+                ui.onNodeWithTag("search-results").assertDoesNotExist()
+                val input = ui.onNodeWithText("关键词")
+                input.performClick()
+                input.performTextReplacement("石板路")
+                input.performKeyInput { pressKey(Key.Enter) }
+                waitForText("共 60 条结果")
+                assertEquals("石板路", runBlocking { app.lastBodySearch() })
+                ui.onNodeWithText("退出搜索").performClick()
+                ui.awaitReader()
+                ui.onNodeWithText("恢复原进度").assertDoesNotExist()
+            }
+        } finally {
+            runBlocking { app.saveLastBodySearch(priorQuery) }
+            db.books().remove(uri)
+            db.close()
+            file.delete()
+        }
+    }
+
     @Test fun turnJumpAndReopen() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val file = File.createTempFile("reader-test-", ".txt", context.cacheDir)
@@ -388,8 +725,14 @@ class TxtReaderTest {
                 assertTrue(rows.last().runs.none { it.shape.paint.typeface.isBold })
             }
             assertEquals(100, db.books().find(uri)!!.progress)
+            val cache = com.zkryn.reader.data.ReaderCache.from(context)
+            val directory = cache.acquire(uri).use { it.directory() }
+            assertTrue(directory.listFiles()?.any { it.extension == "idx" } == true)
+            cache.removeBook(uri)
+            ui.waitUntil(10_000) { !directory.exists() }
             ActivityScenario.launch<ReaderActivity>(start).use {
                 waitForText("第二章 秋\n秋风")
+                assertTrue(directory.listFiles()?.any { it.extension == "idx" } == true)
             }
         } finally {
             db.books().remove(uri)

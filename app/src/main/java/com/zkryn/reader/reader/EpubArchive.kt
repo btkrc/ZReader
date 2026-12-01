@@ -1,17 +1,27 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.reader
 
-import org.w3c.dom.Element
-import org.xml.sax.InputSource
+import com.zkryn.reader.R
+import com.zkryn.reader.UserMessage
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
-import java.io.IOException
 import java.io.InputStream
 import java.io.StringReader
 import java.net.URI
 import java.util.zip.CRC32
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
+import org.xmlpull.v1.XmlPullParser
 
 internal data class EpubMetadata(val title: String, val author: String, val cover: String?)
 internal data class EpubTarget(val path: String, val fragment: String?)
@@ -38,37 +48,37 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
     }
 
     private fun inspect() {
-        requireEpub(entries.size <= 4096 && entries.size == zip.entries().asSequence().count { !it.isDirectory }, "EPUB 内容过多或重名")
+        requireEpub(entries.size <= 4096 && entries.size == zip.entries().asSequence().count { !it.isDirectory }, R.string.epub_duplicate_entry)
         var expanded = 0L
         for (entry in zip.entries().asSequence()) {
-            requireEpub(safePath(entry.name.removeSuffix("/")), "EPUB 包含不安全的路径")
+            requireEpub(safePath(entry.name.removeSuffix("/")), R.string.epub_unsafe_path)
             if (entry.isDirectory) continue
-            requireEpub(entry.size in 0..MAX_ENTRY && entry.compressedSize >= 0, "EPUB 单项资源超限")
-            requireEpub(entry.size < 1_048_576L || entry.size <= entry.compressedSize * 300, "EPUB 压缩比异常")
+            requireEpub(entry.size in 0..MAX_ENTRY && entry.compressedSize >= 0, R.string.epub_entry_limit)
+            requireEpub(entry.size < 1_048_576L || entry.size <= entry.compressedSize * 300, R.string.epub_compression_limit)
             expanded += entry.size
-            requireEpub(expanded <= 128 * MIB, "EPUB 解压总量超限")
+            requireEpub(expanded <= 128 * MIB, R.string.epub_expansion_limit)
         }
-        requireEpub(bytes("mimetype", 64).decodeToString() == "application/epub+zip", "无效 EPUB 类型")
+        requireEpub(bytes("mimetype", 64).decodeToString() == "application/epub+zip", R.string.epub_invalid_type)
         val obfuscatedFonts = if ("META-INF/encryption.xml" in entries) {
             val encrypted = xml("META-INF/encryption.xml").all("EncryptedData")
-            requireEpub(encrypted.isNotEmpty(), "EPUB 加密清单无效")
+            requireEpub(encrypted.isNotEmpty(), R.string.epub_encryption_invalid)
             encrypted.map { node ->
                 val method = node.all("EncryptionMethod").singleOrNull()?.attr("Algorithm")
                 val path = node.all("CipherReference").singleOrNull()?.attr("URI")?.let { resolveEpub("package.opf", it)?.path }
-                requireEpub(path != null && method in FONT_ALGORITHMS, "暂不支持受 DRM 保护的 EPUB")
+                requireEpub(path != null && method in FONT_ALGORITHMS, R.string.epub_drm)
                 checkNotNull(path)
             }
         } else emptyList()
         val container = xml("META-INF/container.xml")
         val root = container.all("rootfile").firstOrNull { it.attr("media-type") == "application/oebps-package+xml" }
-            ?: throw IOException("EPUB 缺少 OPF 根文件")
+            ?: throw UserMessage(R.string.epub_opf_missing)
         val opf = root.attr("full-path")
-        requireEpub(safePath(opf), "EPUB OPF 路径无效")
+        requireEpub(safePath(opf), R.string.epub_opf_invalid)
         val pkg = xml(opf)
-        requireEpub(pkg.localName == "package" && pkg.attr("version").substringBefore('.') in setOf("2", "3"), "仅支持 EPUB 2 和 EPUB 3")
+        requireEpub(pkg.localName == "package" && pkg.attr("version").substringBefore('.') in setOf("2", "3"), R.string.epub_version)
         requireEpub(pkg.all("meta").none { it.attr("property") == "rendition:layout" && it.textContent.trim() == "pre-paginated" } &&
             pkg.all("meta").none { it.attr("name") in setOf("fixed-layout", "original-resolution") && it.attr("content") != "false" },
-            "暂不支持固定版式 EPUB")
+            R.string.epub_fixed_layout)
         val manifest = pkg.all("item").mapNotNull { node ->
             val path = resolveEpub(opf, node.attr("href")) ?: return@mapNotNull null
             node.attr("id") to EpubItem(path.path, node.attr("media-type"), node.attr("properties").split(Regex("\\s+")).toSet())
@@ -77,14 +87,14 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
         requireEpub(obfuscatedFonts.all { path -> manifest.values.any {
             it.target == path && (it.type.startsWith("font/") || it.type.startsWith("application/font") ||
                 it.type in setOf("application/vnd.ms-opentype", "application/x-font-ttf", "application/x-font-opentype"))
-        } }, "暂不支持受 DRM 保护的 EPUB")
-        val spineElement = pkg.all("spine").firstOrNull() ?: throw IOException("EPUB 缺少阅读顺序")
+        } }, R.string.epub_drm)
+        val spineElement = pkg.all("spine").firstOrNull() ?: throw UserMessage(R.string.epub_spine_missing)
         spine = spineElement.all("itemref").mapNotNull {
-            requireEpub("rendition:layout-pre-paginated" !in it.attr("properties").split(Regex("\\s+")), "暂不支持固定版式 EPUB")
+            requireEpub("rendition:layout-pre-paginated" !in it.attr("properties").split(Regex("\\s+")), R.string.epub_fixed_layout)
             if (it.attr("linear") == "no") null else manifest[it.attr("idref")]
-                ?: throw IOException("EPUB 阅读顺序引用无效")
+                ?: throw UserMessage(R.string.epub_spine_invalid)
         }
-        requireEpub(spine.isNotEmpty() && spine.all { it.type == "application/xhtml+xml" && it.target in entries }, "EPUB 阅读顺序包含不支持的文档")
+        requireEpub(spine.isNotEmpty() && spine.all { it.type == "application/xhtml+xml" && it.target in entries }, R.string.epub_spine_unsupported)
         val coverId = pkg.all("meta").firstOrNull { it.attr("name") == "cover" }?.attr("content")
         val cover = manifest.values.firstOrNull { "cover-image" in it.properties } ?: manifest[coverId]
         metadata = EpubMetadata(pkg.all("title").firstOrNull()?.textContent?.trim().orEmpty().take(256),
@@ -113,13 +123,13 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
             path.substringAfterLast('.').lowercase() in IMAGE_EXTENSIONS) } == true
 
     @Synchronized fun bytes(path: String, limit: Int): ByteArray {
-        val entry = entries[path] ?: throw IOException("EPUB 缺少资源")
+        val entry = entries[path] ?: throw UserMessage(R.string.epub_resource_missing)
         val newBytes = if (path in readEntries) 0L else entry.size
-        requireEpub(entry.size <= limit && readTotal + newBytes <= 160 * MIB, "EPUB 读取资源超限")
+        requireEpub(entry.size <= limit && readTotal + newBytes <= 160 * MIB, R.string.epub_read_limit)
         val content = zip.getInputStream(entry).use { input ->
             ByteArrayOutputStream(minOf(entry.size.toInt(), 65536)).apply { copyBounded(input, limit.toLong(), this) }.toByteArray()
         }
-        requireEpub(content.size.toLong() == entry.size && CRC32().apply { update(content) }.value == entry.crc, "EPUB 资源损坏")
+        requireEpub(content.size.toLong() == entry.size && CRC32().apply { update(content) }.value == entry.crc, R.string.epub_resource_invalid)
         readTotal += newBytes
         readEntries.add(path)
         return content
@@ -135,15 +145,15 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
             else -> Charsets.UTF_8
         }
         val source = String(data, charset).removePrefix("\uFEFF")
-        requireEpub(!source.contains("<!ENTITY", ignoreCase = true), "EPUB XML 实体声明不受支持")
+        requireEpub(!source.contains("<!ENTITY", ignoreCase = true), R.string.epub_xml_entity)
         val sanitized = source.replace(Regex("""<!DOCTYPE\s+[^><\[\]]{1,1024}>"""), "")
-        requireEpub(!sanitized.contains("<!DOCTYPE", ignoreCase = true), "EPUB XML 文档类型无效")
+        requireEpub(!sanitized.contains("<!DOCTYPE", ignoreCase = true), R.string.epub_xml_doctype)
         try {
             val builder = DocumentBuilderFactory.newInstance().apply {
                 isNamespaceAware = true
                 isExpandEntityReferences = false
             }.newDocumentBuilder()
-            builder.setEntityResolver { _, _ -> throw IOException("EPUB 禁止外部 XML 实体") }
+            builder.setEntityResolver { _, _ -> throw UserMessage(R.string.epub_xml_external) }
             val compatible = XHTML_ENTITIES.replace(sanitized) { match ->
                 when (match.value) {
                     "&nbsp;" -> "&#160;"
@@ -154,9 +164,18 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
                     else -> match.value
                 }
             }
+            if (compatible.length > MAX_XML_DEPTH * 3) {
+                val pull = android.util.Xml.newPullParser()
+                pull.setInput(StringReader(compatible))
+                while (pull.next() != XmlPullParser.END_DOCUMENT) {
+                    requireEpub(pull.depth <= MAX_XML_DEPTH, R.string.epub_xml_depth)
+                }
+            }
             return builder.parse(InputSource(StringReader(compatible))).documentElement
+        } catch (failure: UserMessage) {
+            throw failure
         } catch (failure: Exception) {
-            throw IOException("EPUB XML 损坏或格式不受支持", failure)
+            throw UserMessage(R.string.epub_xml_invalid, failure)
         }
     }
 
@@ -167,6 +186,7 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
     companion object {
         private const val MIB = 1024L * 1024
         private const val MAX_ENTRY = 24 * MIB
+        private const val MAX_XML_DEPTH = 128
         private const val IDPF = "http://www.idpf.org/2008/embedding"
         private val FONT_ALGORITHMS = setOf(IDPF, "http://ns.adobe.com/pdf/enc#RC")
         private val IMAGE_TYPES = setOf("image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/x-ms-bmp")
@@ -174,7 +194,7 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
         private val XHTML_ENTITIES = Regex("""<!\[CDATA\[[\s\S]*?]]>|&(?:nbsp|mdash|ndash|hellip|copy);""")
 
         fun open(input: InputStream, cache: File, checkpoint: () -> Unit = {}): EpubArchive {
-            val file = File.createTempFile("epub-", ".zip", cache)
+            val file = ReadingTemporaryFiles.epub(cache)
             try {
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
                 java.security.DigestOutputStream(file.outputStream(), digest).use { copyBounded(input, 96 * MIB, it, checkpoint) }
@@ -186,13 +206,13 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
         }
 
         fun openLocal(file: File, size: Long, sourceKey: String): EpubArchive {
-            requireEpub(size in 1..96 * MIB, "EPUB 文件或资源超过大小限制")
+            requireEpub(size in 1..96 * MIB, R.string.epub_size_limit)
             return inspect(ZipFile(file), null, sourceKey)
         }
 
         private fun inspect(zip: ZipFile, copy: File?, sourceKey: String): EpubArchive {
             try {
-                requireEpub(zip.size() <= 8192, "EPUB 包含过多条目")
+                requireEpub(zip.size() <= 8192, R.string.epub_entry_count)
                 return EpubArchive(zip, copy, sourceKey).also { it.inspect() }
             } catch (failure: Throwable) {
                 zip.close()
@@ -202,7 +222,7 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
     }
 }
 
-internal fun requireEpub(condition: Boolean, message: String) { if (!condition) throw IOException(message) }
+internal fun requireEpub(condition: Boolean, message: Int) { if (!condition) throw UserMessage(message) }
 
 private fun copyBounded(input: InputStream, limit: Long, output: java.io.OutputStream, checkpoint: () -> Unit = {}) {
     val buffer = ByteArray(16384)
@@ -212,7 +232,7 @@ private fun copyBounded(input: InputStream, limit: Long, output: java.io.OutputS
         val count = input.read(buffer)
         if (count < 0) break
         total += count
-        requireEpub(total <= limit, "EPUB 文件或资源超过大小限制")
+        requireEpub(total <= limit, R.string.epub_size_limit)
         output.write(buffer, 0, count)
     }
 }

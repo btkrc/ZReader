@@ -1,27 +1,38 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.ui.reader
 
 import android.content.Context
+import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.MotionEvent
-import com.zkryn.reader.reader.Chapter
-import com.zkryn.reader.reader.headingRanges
-import android.util.TypedValue
 import android.widget.ScrollView
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
+import com.zkryn.reader.R
+import com.zkryn.reader.failureText
+import com.zkryn.reader.reader.Chapter
 import com.zkryn.reader.reader.Page
-import kotlinx.coroutines.*
+import com.zkryn.reader.reader.headingRanges
 import kotlin.math.roundToInt
+import kotlinx.coroutines.*
 
 /** 将相邻正文合并排版，保留首行字符位置，使跨块段落仍能自然换行。 */
-internal class ContinuousText(context: Context, private val model: ReaderModel, first: Page, openMenu: () -> Unit) : ScrollView(context) {
+internal class ContinuousText(context: Context, private val model: ReaderModel, first: Page,
+    searchOffset: Long?, openMenu: () -> Unit) : ScrollView(context) {
     private val body = ReadingTextView(context)
     private var engine: ChineseLayout? = null
     private var pixelAnchor: Pair<Long, Int>? = null
     private val pages = mutableListOf(first)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var loading = false
-    private var layingOut = false
+    private var layingOut = searchOffset != null
     private var available = model.length
     private var preferences: ReadingPreferences? = null
     private var headings = emptyList<Chapter>()
@@ -40,7 +51,18 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
     init {
         addView(body)
         isVerticalScrollBarEnabled = false
-        doOnLayout { post { extend() } }
+        doOnLayout {
+            post {
+                if (!isAttachedToWindow) return@post
+                if (searchOffset != null) {
+                    val row = body.plan.rows.firstOrNull { first.start + it.end > searchOffset }
+                    if (row != null) scrollTo(0, (body.paddingTop + (row.top + row.bottom - height) / 2f).roundToInt())
+                    layingOut = false
+                    model.track(topPosition().first)
+                }
+                extend()
+            }
+        }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -69,8 +91,7 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
     fun configure(value: ReadingPreferences, color: Int, length: Long, chapters: List<Chapter>, settingsAnchor: Long?) {
         available = length
         body.ink = color
-        val layoutPrefs = value.copy(zones = emptyList(), backgroundRgb = null,
-            textRgb = null, volumePages = false, keepScreenOn = false)
+        val layoutPrefs = value.forLayout()
         val chapterChanged = headings !== chapters &&
             headingRanges(headings, pages.first().start, pages.sumOf { it.text.length }) !=
             headingRanges(chapters, pages.first().start, pages.sumOf { it.text.length })
@@ -87,8 +108,9 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
             preferences = layoutPrefs
             if (layoutChanged) engine = ChineseLayout(value, sp(value.size), sp(value.tracking), sp(value.lineGap), sp(value.paragraphGap))
             val horizontal = (value.horizontalMargin * resources.displayMetrics.density).roundToInt()
-            val vertical = (value.verticalMargin * resources.displayMetrics.density).roundToInt()
-            body.setPadding(horizontal, vertical, horizontal, vertical)
+            val density = resources.displayMetrics.density
+            body.setPadding(horizontal, (value.topMargin * density).roundToInt(), horizontal,
+                (value.bottomMargin * density).roundToInt())
             render()
         }
         post { extend() }
@@ -97,10 +119,13 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
     private fun sp(value: Int): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value.toFloat(), resources.displayMetrics)
 
+    fun setSearchHits(matches: com.zkryn.reader.reader.SearchMatches?, color: Int) = body.setSearchHits(matches, color)
+
     private fun render() {
         val source = pages.joinToString("") { it.text }
         val layout = engine ?: return
         val start = pages.first().start
+        body.sourceOffset = start
         val images = if (model.isEpub) buildMap {
             pages.forEach { putAll(it.images) }
         } else emptyMap()
@@ -144,7 +169,7 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                model.error = "正文读取失败：" + failure.localizedMessage
+                model.error = context.getString(R.string.load_text_failed, context.failureText(failure, R.string.read_file_failed))
             } finally {
                 loading = false
             }

@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+Project: ZReader
+Copyright (C) 2026 Zekalryn
+Author: Zekalryn
+Website: https://read.zkryn.com
+SPDX-License-Identifier: GPL-3.0-only
+-->
 <resources>
 
     <style name="Theme.ZReader" parent="android:Theme.Material.Light.NoActionBar" />

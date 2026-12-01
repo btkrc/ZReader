@@ -1,6 +1,15 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader
 
 import android.os.Bundle
+import com.zkryn.reader.backup.deferForRecovery
 import android.content.Intent
 import androidx.activity.viewModels
 import com.zkryn.reader.ui.bookshelf.ShelfModel
@@ -12,31 +21,47 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withResumed
+import androidx.core.view.WindowCompat
 import com.zkryn.reader.ui.bookshelf.BookshelfScreen
 import com.zkryn.reader.ui.reader.ReaderActivity
 import com.zkryn.reader.ui.theme.ZReaderTheme
+import com.zkryn.reader.ui.theme.LocalNightTheme
+import com.zkryn.reader.data.ReaderCache
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var recoveryOnly = false
     private val shelf: ShelfModel by viewModels()
+    private val backup: com.zkryn.reader.ui.bookshelf.BackupModel by viewModels()
     private var checkingStartup by mutableStateOf(false)
 
     override fun onResume() {
         super.onResume()
+        if (recoveryOnly) return
+        ReaderCache.from(this).scheduleCheck(applicationContext)
         if (!checkingStartup) shelf.refresh()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        recoveryOnly = deferForRecovery()
+        if (recoveryOnly) return
         enableEdgeToEdge()
         checkingStartup = !startupChecked && savedInstanceState == null && isTaskRoot
         startupChecked = true
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
         setContent {
             ZReaderTheme {
-                if (checkingStartup) Surface(Modifier.fillMaxSize()) {} else BookshelfScreen(shelf)
+                val night = LocalNightTheme.current
+                SideEffect {
+                    bars.isAppearanceLightStatusBars = !night
+                    bars.isAppearanceLightNavigationBars = !night
+                }
+                if (checkingStartup) Surface(Modifier.fillMaxSize()) {} else BookshelfScreen(shelf, backup)
             }
         }
         if (checkingStartup) lifecycleScope.launch {

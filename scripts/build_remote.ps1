@@ -1,3 +1,9 @@
+# Project: ZReader
+# Copyright (C) 2026 Zekalryn
+# Author: Zekalryn
+# Website: https://read.zkryn.com
+# SPDX-License-Identifier: GPL-3.0-only
+
 cd "$env:USERPROFILE\AndroidStudioProjects\ZReader"
 
 $ids = @(adb devices | ForEach-Object {
@@ -8,4 +14,4 @@ $ids = @(adb devices | ForEach-Object {
 
 if ($ids.Count -ne 1) { throw "Expected exactly one physical device" }
 
-powershell -NoProfile -ExecutionPolicy RemoteSigned -File "D:\kyes\sign-zreader.ps1" -Device $ids[0]
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File "kyes" -Device $ids[0]

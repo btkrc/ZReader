@@ -1,13 +1,37 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.reader
 
-data class SearchMatch(val offset: Long, val excerpt: String)
-data class SearchBatch(val matches: List<SearchMatch>, val nextOffset: Long?)
+private const val BLOCK = 4096
 
-fun ReadableText.search(query: String, start: Long = 0, checkpoint: () -> Unit = {}): SearchBatch {
+internal class SearchMatches(val query: String, val size: Int, private val blocks: List<LongArray>) {
+    operator fun get(index: Int): Long = blocks[index / BLOCK][index % BLOCK]
+
+    fun lowerBound(offset: Long): Int {
+        var first = 0
+        var end = size
+        while (first < end) {
+            val middle = first + (end - first) / 2
+            if (get(middle) < offset) first = middle + 1 else end = middle
+        }
+        return first
+    }
+}
+
+internal data class SearchExcerpt(val text: String, val start: Int, val end: Int)
+
+internal fun ReadableText.search(query: String, checkpoint: () -> Unit = {}): SearchMatches {
     require(query.length in 1..128)
     val end = length
-    var offset = start.coerceIn(0, end)
-    val matches = mutableListOf<SearchMatch>()
+    var offset = 0L
+    var count = 0
+    val blocks = mutableListOf<LongArray>()
     while (offset < end) {
         checkpoint()
         val window = page(offset, limit = 16_384)
@@ -16,15 +40,22 @@ fun ReadableText.search(query: String, start: Long = 0, checkpoint: () -> Unit =
         while (true) {
             val hit = window.text.indexOf(query, from, ignoreCase = true)
             if (hit < 0) break
-            val at = window.start + hit
-            val excerpt = window.text.substring((hit - 18).coerceAtLeast(0),
-                (hit + query.length + 30).coerceAtMost(window.text.length)).replace('\n', ' ')
-            matches.add(SearchMatch(at, excerpt))
+            if (count % BLOCK == 0) {
+                checkpoint()
+                blocks.add(LongArray(BLOCK))
+            }
+            blocks.last()[count % BLOCK] = window.start + hit
+            count++
             from = hit + 1
-            if (matches.size == 100) return SearchBatch(matches, at + 1)
         }
         if (window.end >= end) break
-        offset = maxOf(window.start + from, window.end - query.length + 1)
+        offset = maxOf(offset + 1, window.start + from, window.end - query.length + 1)
     }
-    return SearchBatch(matches, null)
+    return SearchMatches(query, count, blocks)
+}
+
+internal fun ReadableText.excerpt(offset: Long, queryLength: Int): SearchExcerpt {
+    val window = page((offset - 18).coerceAtLeast(0), limit = 18 + queryLength + 32)
+    val start = (offset - window.start).toInt().coerceIn(0, window.text.length)
+    return SearchExcerpt(window.text.replace('\n', ' '), start, (start + queryLength).coerceAtMost(window.text.length))
 }

@@ -1,9 +1,18 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader
 
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import com.zkryn.reader.reader.IndexedText
+import com.zkryn.reader.reader.ChapterRule
 import org.junit.Assert.assertEquals
 import org.junit.Assume
 import org.junit.Test
@@ -11,6 +20,15 @@ import java.io.File
 import java.nio.charset.Charset
 
 class IndexedDecodingDeviceTest {
+    @Test(timeout = 5000)
+    fun chapterRulesHaveBoundedMatchingOnAndroid() {
+        val rule = checkNotNull(ChapterRule.compile("^(a+)+b{1,2}$"))
+        org.junit.Assert.assertFalse(rule.matches("a".repeat(4096)))
+        org.junit.Assert.assertTrue(rule.matches("aaabb"))
+        org.junit.Assert.assertNull(ChapterRule.compile("((a{1000}){1000}){1000}"))
+        org.junit.Assert.assertNull(ChapterRule.compile("""^(\w+)\1$"""))
+    }
+
     @Test
     fun gb18030NovelMatchesFullDecode() {
         val input = InstrumentationRegistry.getArguments().getString("sample") ?: return Assume.assumeTrue(false)

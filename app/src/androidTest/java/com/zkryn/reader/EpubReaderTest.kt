@@ -1,3 +1,11 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader
 
 import android.content.Intent
@@ -17,6 +25,7 @@ import com.zkryn.reader.reader.EpubText
 import com.zkryn.reader.reader.headingRanges
 import com.zkryn.reader.reader.resolveEpub
 import com.zkryn.reader.ui.reader.PageRowsKey
+import com.zkryn.reader.ui.reader.PageTurnAnimation
 import com.zkryn.reader.ui.reader.PageLineGapKey
 import com.zkryn.reader.ui.reader.ChineseLayout
 import com.zkryn.reader.ui.reader.centerEpubImages
@@ -24,7 +33,9 @@ import com.zkryn.reader.ui.reader.ReadingTextView
 import com.zkryn.reader.ui.reader.ReaderActivity
 import com.zkryn.reader.ui.reader.ReadingPreferences
 import com.zkryn.reader.ui.reader.ReadingRangeKey
+import com.zkryn.reader.ui.reader.lastBodySearch
 import com.zkryn.reader.ui.reader.readingPreferences
+import com.zkryn.reader.ui.reader.saveLastBodySearch
 import com.zkryn.reader.ui.reader.saveReadingPreferences
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -100,7 +111,9 @@ class EpubReaderTest {
             }
             val start = source.indexOf('\uFFFC')
             assertTrue(start >= 0)
-            runBlocking { app.saveReadingPreferences(ReadingPreferences()) }
+            val mode = InstrumentationRegistry.getArguments().getString("epubAnimation")
+                ?.let(PageTurnAnimation::valueOf) ?: PageTurnAnimation.NONE
+            runBlocking { app.saveReadingPreferences(ReadingPreferences(pageTurnAnimation = mode)) }
             db.books().add(Book(uri, "鬼吹灯全集", 0, position = start.toLong(), format = "EPUB"))
             val intent = Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)
             ActivityScenario.launch<ReaderActivity>(intent).use {
@@ -108,10 +121,24 @@ class EpubReaderTest {
                 val body = ui.onNodeWithTag("paged-body")
                 val readerText = ui.onNode(hasAnyAncestor(hasTestTag("paged-body")) and
                     SemanticsMatcher.keyIsDefined(PageRowsKey))
+                if (mode != PageTurnAnimation.NONE) {
+                    // 首屏封面可早于下一章就绪，待邻页可翻后再截取拖动帧。
+                    ui.readerMenu()
+                    ui.waitUntil(60000) {
+                        ui.onAllNodes(hasText("目录") and hasStateDescription("目录可用")).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    ui.readerMenu()
+                    ui.onNodeWithText("目录").assertDoesNotExist()
+                    assertTrue(readerText.fetchSemanticsNode().config[PageRowsKey].any { row ->
+                        row.runs.any { it.shape.image != null }
+                    })
+                    ui.assertWholePageMovesAndCancels(mode)
+                }
                 var checkedImages = 0
                 val directions = List(20) { true } + List(12) { false } + List(12) { true }
-                for (forward in directions) {
+                for ((index, forward) in directions.withIndex()) {
                     val before = body.fetchSemanticsNode().config[ReadingRangeKey]
+                    android.util.Log.i("EpubTurnTest", "轮次=$index 向前=$forward 范围=$before 动画=$mode")
                     assertTrue(before.last < source.length)
                     val expected = source.substring(before.first.toInt(), before.last.toInt() + 1).count { it == '\uFFFC' }
                     val actual = readerText.fetchSemanticsNode().config[PageRowsKey].sumOf { row ->
@@ -119,12 +146,15 @@ class EpubReaderTest {
                     }
                     assertEquals("页面正文范围 $before", expected, actual)
                     checkedImages += actual
+                    fun turn() = body.performTouchInput { click(Offset(width * if (forward) .9f else .1f, height * .5f)) }
+                    if (mode != PageTurnAnimation.NONE) turn()
                     ui.waitUntil(15000) {
                         val node = ui.onAllNodes(readyReader).fetchSemanticsNodes().singleOrNull()
                             ?: return@waitUntil false
                         val range = node.config[ReadingRangeKey]
                         if (range != before) return@waitUntil if (forward) range.first > before.first else range.first < before.first
-                        body.performTouchInput { click(Offset(width * if (forward) .9f else .1f, height * .5f)) }
+                        // 动画模式会保留快速输入，这里每个方向只提交一次。
+                        if (mode == PageTurnAnimation.NONE) turn()
                         false
                     }
                 }
@@ -293,11 +323,12 @@ class EpubReaderTest {
         val uri = Uri.fromFile(file).toString()
         val db = ShelfDatabase.open(app)
         val prior = runBlocking { app.readingPreferences().first() }
+        val priorQuery = runBlocking { app.lastBodySearch() }
         val intent = Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)
         try {
             runBlocking { app.saveReadingPreferences(ReadingPreferences()) }
             db.books().add(Book(uri, "本地书", 0, format = "EPUB", author = "作者"))
-            ActivityScenario.launch<ReaderActivity>(intent).use {
+            ActivityScenario.launch<ReaderActivity>(intent).use { scene ->
                 ui.awaitReader()
                 val body = ui.onNode(hasAnyAncestor(hasTestTag("paged-body")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
                 val node = body.fetchSemanticsNode()
@@ -308,8 +339,24 @@ class EpubReaderTest {
                 assertEquals(0f, node.config[PageLineGapKey], .001f)
                 assertTrue(rows.any { row -> row.runs.any { it.shape.paint.typeface.isItalic } })
                 ui.readerMenu()
+                ui.onNodeWithText("搜索").performClick()
+                ui.onNodeWithText("关键词").performTextReplacement("其余正文")
+                ui.onNodeWithText("搜索").performClick()
+                ui.waitUntil(15_000) { ui.onAllNodesWithTag("search-match-0").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithTag("search-match-0").performClick()
+                ui.awaitReader()
+                assertEquals(0, db.books().find(uri)!!.position.toInt())
+                scene.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                ui.onNodeWithText("保留当前位置").performClick()
+                ui.awaitReader()
+                ui.waitUntil(15_000) { db.books().find(uri)!!.position > 0 }
+                ui.readerMenu()
                 ui.onNodeWithText("目录").performClick()
-                ui.onNode(hasText("第一章") and isSelected()).assertIsDisplayed()
+                ui.onNode(hasText("第二章") and isSelected()).assertIsDisplayed()
+                ui.onAllNodesWithText("第一章").filterToOne(hasClickAction()).performClick()
+                ui.awaitReader()
+                ui.readerMenu()
+                ui.onNodeWithText("目录").performClick()
                 ui.onAllNodesWithText("第二章").filterToOne(hasClickAction()).performClick()
                 ui.awaitReader()
                 ui.waitUntil(15000) { db.books().find(uri)!!.position > 0 }
@@ -318,6 +365,11 @@ class EpubReaderTest {
                 ui.onNode(hasText("第二章") and isSelected()).assertIsDisplayed()
             }
             val saved = db.books().find(uri)!!.position
+            val cache = com.zkryn.reader.data.ReaderCache.from(app)
+            val directory = cache.acquire(uri).use { it.directory() }
+            cache.removeBook(uri)
+            ui.waitUntil(10_000) { !directory.exists() }
+            assertTrue(file.isFile)
             runBlocking { app.saveReadingPreferences(ReadingPreferences(continuous = true)) }
             ActivityScenario.launch<ReaderActivity>(intent).use {
                 ui.waitUntil(15000) { ui.onAllNodesWithTag("reader-footer-numbers").fetchSemanticsNodes().isNotEmpty() }
@@ -348,7 +400,10 @@ class EpubReaderTest {
                 }
             }
         } finally {
-            runBlocking { app.saveReadingPreferences(prior) }
+            runBlocking {
+                app.saveReadingPreferences(prior)
+                app.saveLastBodySearch(priorQuery)
+            }
             db.books().remove(uri)
             db.close()
             file.delete()

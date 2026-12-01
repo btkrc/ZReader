@@ -1,3 +1,9 @@
+# Project: ZReader
+# Copyright (C) 2026 Zekalryn
+# Author: Zekalryn
+# Website: https://read.zkryn.com
+# SPDX-License-Identifier: GPL-3.0-only
+
 param([string]$Device = "")
 
 $ErrorActionPreference = "Stop"

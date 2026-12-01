@@ -1,5 +1,14 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.data
 
+import android.net.Uri
 import androidx.room.*
 
 @Entity(tableName = "books")
@@ -14,8 +23,13 @@ data class Book(
     @ColumnInfo(defaultValue = "'TXT'") val format: String = "TXT",
     @ColumnInfo(defaultValue = "''") val author: String = "",
     val coverFile: String? = null,
-    @ColumnInfo(defaultValue = "0") val shelfOrder: Long = 0
-)
+    @ColumnInfo(defaultValue = "0") val shelfOrder: Long = 0,
+    val sourceUri: String? = null,
+    val digest: String? = null,
+    val byteSize: Long? = null
+) {
+    val fileUri: Uri? get() = (sourceUri ?: uri.takeUnless { it.startsWith("pending:") })?.let(Uri::parse)
+}
 
 @Entity(tableName = "last_read_book")
 data class LastReadBook(val uri: String, @PrimaryKey val id: Int = 0)
@@ -44,7 +58,19 @@ interface BookDao {
     fun saveReading(uri: String, offset: Long, percent: Int, encoding: String, rule: String)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    fun add(book: Book): Long
+    fun insertRow(book: Book): Long
+
+    @Transaction
+    fun addWithId(book: Book, id: String): Long {
+        val row = insertRow(book)
+        if (row != -1L) addIdentity(BookIdentity(id, book.uri))
+        return row
+    }
+
+    @Transaction
+    fun add(book: Book): Long = addWithId(book, java.util.UUID.randomUUID().toString())
+
+    @Insert fun addIdentity(value: BookIdentity)
 
     @Transaction
     fun addImported(book: Book): Long {
@@ -59,8 +85,23 @@ interface BookDao {
     @Query("UPDATE books SET title = :title WHERE uri = :uri")
     fun rename(uri: String, title: String)
 
+    @Query("UPDATE books SET sourceUri = :sourceUri WHERE uri = :uri")
+    fun relink(uri: String, sourceUri: String?): Int
+
+    @Query("UPDATE books SET coverFile = :file WHERE uri = :key AND coverFile IS NULL")
+    fun attachCover(key: String, file: String): Int
+
     @Query("DELETE FROM books WHERE uri = :uri")
-    fun remove(uri: String)
+    fun deleteBook(uri: String)
+
+    @Query("DELETE FROM last_read_book WHERE uri = :uri")
+    fun deleteLastRead(uri: String)
+
+    @Transaction
+    fun remove(uri: String) {
+        deleteBook(uri)
+        deleteLastRead(uri)
+    }
 }
 
 @Entity(
@@ -82,12 +123,33 @@ interface BookmarkDao {
     suspend fun remove(bookmark: Bookmark)
 }
 
-@Database(entities = [Book::class, Bookmark::class, LastReadBook::class], version = 6, exportSchema = false)
+@Database(entities = [Book::class, Bookmark::class, LastReadBook::class, BookIdentity::class, RestoreCommit::class], version = 8, exportSchema = false)
 abstract class ShelfDatabase : RoomDatabase() {
     companion object {
         fun open(context: android.content.Context): ShelfDatabase =
             Room.databaseBuilder(context, ShelfDatabase::class.java, "shelf.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+                    MIGRATION_6_7, MIGRATION_7_8).build()
+
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN digest TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN byteSize INTEGER")
+                db.execSQL("CREATE TABLE book_ids (id TEXT NOT NULL PRIMARY KEY, bookUri TEXT NOT NULL, canonical INTEGER NOT NULL, FOREIGN KEY(bookUri) REFERENCES books(uri) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE INDEX index_book_ids_bookUri ON book_ids(bookUri)")
+                db.execSQL("CREATE TABLE restore_commits (id TEXT NOT NULL PRIMARY KEY)")
+                db.query("SELECT uri FROM books").use { cursor ->
+                    while (cursor.moveToNext()) db.execSQL("INSERT INTO book_ids VALUES(?, ?, 1)",
+                        arrayOf(java.util.UUID.randomUUID().toString(), cursor.getString(0)))
+                }
+            }
+        }
+
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN sourceUri TEXT")
+            }
+        }
 
         val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -137,6 +199,7 @@ abstract class ShelfDatabase : RoomDatabase() {
         }
     }
 
+    abstract fun backup(): BackupDao
     abstract fun books(): BookDao
     abstract fun bookmarks(): BookmarkDao
 }

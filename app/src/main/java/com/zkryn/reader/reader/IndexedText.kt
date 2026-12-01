@@ -1,5 +1,15 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.reader
 
+import com.zkryn.reader.R
+import com.zkryn.reader.UserMessage
 import java.io.*
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
@@ -16,6 +26,7 @@ class IndexedText(
     private val channel = stream.channel
     private val bytes = channel.size()
     private val recognizer = ChapterRecognizer(rule, globalRules)
+    private val indexVersion = if (rule.isNotBlank() || globalRules.isNotEmpty()) 6 else 5
     private val initialEncoding by lazy {
         if (choice != "自动") choice else {
             val sample = ByteBuffer.allocate(minOf(bytes, 32768L).toInt())
@@ -41,6 +52,7 @@ class IndexedText(
     private var cursor = origin
     private var lineStart = 0L
     private val line = StringBuilder()
+    private var lineTruncated = false
     @Volatile private var extendedGb = false
     private val decodedBlocks = LinkedHashMap<Anchor, Block>(4, 0.75f, true)
 
@@ -54,7 +66,7 @@ class IndexedText(
         var position = start
         while (buffer.hasRemaining()) {
             val n = channel.read(buffer, position)
-            if (n <= 0) throw EOFException("读取期间文件发生变化，请重新打开")
+            if (n <= 0) throw UserMessage(R.string.file_changed)
             position += n
         }
         buffer.flip()
@@ -66,7 +78,7 @@ class IndexedText(
         readAt(input, anchor.byte)
         val last = anchor.byte + count == bytes
         val boundary = decodeBoundary(input.array(), charset.name(), last, compatibleGb && !extendedGb)
-        check(boundary.end > 0) { "无法确定解码边界" }
+        check(boundary.end > 0) { throw UserMessage(R.string.decode_boundary_failed) }
         input.limit(boundary.end)
         val output = CharBuffer.allocate(boundary.end + 2)
         val decoder = charset.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
@@ -82,8 +94,9 @@ class IndexedText(
     }
 
     private fun finishLine() {
-        recognizer.line(line, lineStart)
+        recognizer.line(line, lineStart, lineTruncated)
         line.setLength(0)
+        lineTruncated = false
     }
 
     fun scanUntil(target: Long, checkpoint: () -> Unit = {}) {
@@ -97,7 +110,9 @@ class IndexedText(
             while (at < block.text.length) {
                 val newline = block.text.indexOf('\n', at)
                 val end = if (newline < 0) block.text.length else newline
-                line.append(block.text, at, at + minOf(end - at, 161 - line.length))
+                val retained = minOf(end - at, recognizer.lineLimit - line.length)
+                line.append(block.text, at, at + retained)
+                if (retained < end - at) lineTruncated = true
                 if (newline < 0) break
                 finishLine()
                 at = end + 1
@@ -153,7 +168,7 @@ class IndexedText(
         if (!file.isFile) return false
         return try {
             DataInputStream(file.inputStream().buffered()).use { input ->
-                require(input.readInt() == 4 && input.readLong() == bytes)
+                require(input.readInt() == indexVersion && input.readLong() == bytes)
                 val name = input.readUTF()
                 val size = input.readLong()
                 require(size in 0..bytes)
@@ -167,7 +182,8 @@ class IndexedText(
                 val n = input.readInt()
                 require(n in 0..100000)
                 val toc = List(n) { Chapter(input.readUTF(), input.readLong(), input.readInt()) }
-                require(toc.all { it.offset in 0 until size && it.title.length in 1..160 && it.headingLength in 0..160 })
+                require(toc.all { it.offset in 0 until size &&
+                    it.title.length in 1..ChapterRecognizer.MAX_STORED_TITLE && it.headingLength.toLong() in 0..(size - it.offset) })
                 require(name in TxtDocument.encodings && input.read() == -1)
                 index = Index(saved, Anchor(bytes, size, false), toc)
                 knownEncoding = name
@@ -184,7 +200,7 @@ class IndexedText(
         val tmp = File.createTempFile("index-", ".part", file.parentFile)
         try {
             DataOutputStream(tmp.outputStream().buffered()).use { out ->
-                out.writeInt(4)
+                out.writeInt(indexVersion)
                 out.writeLong(bytes)
                 out.writeUTF(encoding)
                 out.writeLong(length)

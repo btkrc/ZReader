@@ -1,14 +1,24 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.reader
 
 import android.graphics.Bitmap
 import android.util.AtomicFile
-import org.w3c.dom.Element
-import org.w3c.dom.Node
+import com.zkryn.reader.R
+import com.zkryn.reader.UserMessage
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentSkipListMap
+import org.w3c.dom.Element
+import org.w3c.dom.Node
 
 /** 正文继续使用全书 UTF-16 坐标。冷开时逐个处理 Spine 文档，缓存命中时直接读规范化正文。 */
 internal class EpubText(
@@ -47,7 +57,7 @@ internal class EpubText(
         val section = readSection(item, cursor, checkpoint)
         val start = body.length
         requireEpub(start.toLong() + section.text.length <= MAX_TEXT &&
-            spans.size + section.spans.size <= 100_000, "EPUB 正文结构或长度超限")
+            spans.size + section.spans.size <= 100_000, R.string.epub_structure_limit)
         section.spans.forEach { span ->
             val shifted = span.copy(start = start + span.start, end = start + span.end)
             spans[shifted.start] = shifted
@@ -59,7 +69,7 @@ internal class EpubText(
             val finished = cursor == archive.spine.size
             if (finished) {
                 while (body.lastOrNull() == '\n') body.setLength(body.length - 1)
-                requireEpub(body.isNotBlank(), "EPUB 没有可显示的正文")
+                requireEpub(body.isNotBlank(), R.string.epub_empty)
             }
             val publishedLength = if (!finished && body.lastOrNull() == '\n') body.length - 1 else body.length
             state = State(publishedLength.toLong(),
@@ -124,7 +134,7 @@ internal class EpubText(
 
     private fun readSection(item: EpubItem, index: Int, checkpoint: () -> Unit): Section {
         val root = archive.xml(item.target)
-        val content = root.all("body").firstOrNull() ?: throw IOException("EPUB 正文缺少 XHTML body")
+        val content = root.all("body").firstOrNull() ?: throw UserMessage(R.string.epub_body_missing)
         val css = EpubCss(root, item.target, assets)
         val text = StringBuilder()
         val ranges = ArrayList<Span>()
@@ -133,7 +143,7 @@ internal class EpubText(
         fun append(node: Node, inherited: EpubStyle, inHeading: Boolean, depth: Int) {
             checkpoint()
             requireEpub(depth <= 96 && text.length <= MAX_TEXT && ranges.size <= 100_000 &&
-                anchors.size <= 100_000 && headings.size <= 20_000, "EPUB 正文结构或长度超限")
+                anchors.size <= 100_000 && headings.size <= 20_000, R.string.epub_structure_limit)
             if (node.nodeType == Node.TEXT_NODE || node.nodeType == Node.CDATA_SECTION_NODE) {
                 val start = text.length
                 for (c in node.nodeValue.orEmpty()) {
@@ -187,10 +197,10 @@ internal class EpubText(
         text.breakLine()
         val declared = navigation[item.target].orEmpty().mapNotNull { entry ->
             val at = entry.target.fragment?.let { anchors[it] ?: return@mapNotNull null } ?: 0
-            Chapter(entry.name.ifBlank { "正文" }, at.toLong(), headings[at] ?: 0)
+            Chapter(entry.name, at.toLong(), headings[at] ?: 0)
         }
         val fallback = root.all("title").firstOrNull()?.textContent?.trim()?.take(256)?.ifBlank { null }
-            ?: "第 ${index + 1} 节"
+            ?: "$GENERATED_EPUB_SECTION${index + 1}"
         return Section(text.toString(), ranges,
             declared.ifEmpty { listOf(Chapter(fallback, 0, headings[0] ?: 0)) }.sortedBy { it.offset })
     }
@@ -235,27 +245,27 @@ internal class EpubText(
         try {
             AtomicFile(file).openRead().use { stream ->
                 val data = DataInputStream(stream.buffered())
-                requireEpub(data.readInt() == MAGIC, "EPUB 缓存版本无效")
+                requireEpub(data.readInt() == MAGIC, R.string.epub_cache_version)
                 val savedCursor = data.readInt()
-                requireEpub(savedCursor in 1..archive.spine.size, "EPUB 缓存章节无效")
+                requireEpub(savedCursor in 1..archive.spine.size, R.string.epub_cache_chapter)
                 val size = data.readInt()
-                requireEpub(size in 1..MAX_TEXT * 4, "EPUB 缓存长度无效")
+                requireEpub(size in 1..MAX_TEXT * 4, R.string.epub_cache_length)
                 val bytes = ByteArray(size).also { data.readFully(it) }
                 val text = bytes.decodeToString(throwOnInvalidSequence = true)
-                requireEpub(text.length in 1..MAX_TEXT, "EPUB 缓存正文无效")
+                requireEpub(text.length in 1..MAX_TEXT, R.string.epub_cache_text)
                 val count = data.readInt()
-                requireEpub(count in 0..100_000, "EPUB 缓存目录无效")
+                requireEpub(count in 0..100_000, R.string.epub_cache_contents)
                 val chapters = List(count) {
                     Chapter(data.readUTF(), data.readLong(), data.readInt()).also {
-                        requireEpub(it.offset in 0 until text.length && it.headingLength in 0..text.length, "EPUB 缓存目录无效")
+                        requireEpub(it.offset in 0 until text.length && it.headingLength in 0..text.length, R.string.epub_cache_contents)
                     }
                 }
                 val spanCount = data.readInt()
-                requireEpub(spanCount in 0..100_000, "EPUB 缓存样式无效")
+                requireEpub(spanCount in 0..100_000, R.string.epub_cache_style)
                 val records = List(spanCount) {
                     val start = data.readInt()
                     val end = data.readInt()
-                    requireEpub(start in 0 until end && end <= text.length, "EPUB 缓存样式无效")
+                    requireEpub(start in 0 until end && end <= text.length, R.string.epub_cache_style)
                     val style = data.readUnsignedByte().toStyle()
                     Span(start, end, style, data.readUTF().ifEmpty { null })
                 }
@@ -283,7 +293,7 @@ internal class EpubText(
     }
 
     private companion object {
-        const val MAGIC = 0x45505A34
+        const val MAGIC = 0x45505A35
         const val MAX_TEXT = 8_000_000
         val plain = EpubStyle()
         val bold = EpubStyle(bold = true)

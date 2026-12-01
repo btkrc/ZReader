@@ -1,3 +1,11 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader
 
 import androidx.room.Room
@@ -65,10 +73,12 @@ class ShelfDatabaseTest {
             }
             val migrated = Room.databaseBuilder(context, ShelfDatabase::class.java, name)
                 .addMigrations(ShelfDatabase.MIGRATION_1_2, ShelfDatabase.MIGRATION_2_3,
-                    ShelfDatabase.MIGRATION_3_4, ShelfDatabase.MIGRATION_4_5, ShelfDatabase.MIGRATION_5_6).build()
+                    ShelfDatabase.MIGRATION_3_4, ShelfDatabase.MIGRATION_4_5, ShelfDatabase.MIGRATION_5_6,
+                    ShelfDatabase.MIGRATION_6_7, ShelfDatabase.MIGRATION_7_8).build()
             try {
                 assertEquals(Book(uri, "旧书架记录", 17, 42, shelfOrder = 17), migrated.books().find(uri))
                 assertEquals(uri, migrated.books().lastRead()?.uri)
+                assertEquals(uri, migrated.backup().identities().single().bookUri)
                 runBlocking {
                     val bookmark = Bookmark(uri, 60, "测试正文")
                     migrated.bookmarks().add(bookmark)

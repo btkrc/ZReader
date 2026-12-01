@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Project: ZReader
+Copyright (C) 2026 Zekalryn
+Author: Zekalryn
+Website: https://read.zkryn.com
+SPDX-License-Identifier: GPL-3.0-only
+-->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="en" />
+    <locale android:name="zh-Hans" />
+</locale-config>

@@ -1,3 +1,11 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.reader
 
 import java.io.*
@@ -6,6 +14,7 @@ import java.nio.CharBuffer
 import java.nio.charset.Charset
 
 data class Chapter(val title: String, val offset: Long, val headingLength: Int = title.length)
+internal const val GENERATED_EPUB_SECTION = "\u0000epub-section:"
 data class Page(
     val text: String, val start: Long, val end: Long, val paragraphStart: Boolean = true,
     internal val images: Map<Long, android.graphics.Bitmap> = emptyMap()
@@ -24,9 +33,10 @@ interface ReadableText : Closeable {
 }
 
 /** 翻页在目录边界收束，向前和向后读取都保留下一次衔接所需的精确端点。 */
-fun ReadableText.chapterPage(offset: Long, backwards: Boolean = false, limit: Int = TxtDocument.PAGE_SIZE): Page {
+fun ReadableText.chapterPage(offset: Long, backwards: Boolean = false, limit: Int = TxtDocument.PAGE_SIZE,
+    boundaries: List<Chapter>? = null): Page {
     val raw = page(offset, backwards, limit)
-    val toc = chapters
+    val toc = boundaries ?: chapters
     if (toc.isEmpty() || raw.text.isEmpty()) return raw
     val reference = if (backwards) raw.end - 1 else raw.start
     val found = toc.binarySearchBy(reference) { it.offset }
@@ -123,14 +133,16 @@ class TxtDocument private constructor(
             // GBK 与 GB18030 共用双字节区，扩展字符可能出现在探测窗口之外。
             val probe = if (choice == "自动" && encoding == "GBK") GbStream(input) else null
             val reader = InputStreamReader(probe ?: input, Charset.forName(if (probe == null) encoding else "GB18030"))
-            val file = File.createTempFile("reader-", ".txtcache", directory)
+            val file = ReadingTemporaryFiles.txt(directory)
             try {
                 var offset = 0L
                 var lineStart = 0L
                 val line = StringBuilder()
+                var lineTruncated = false
                 fun finishLine() {
-                    recognizer.line(line, lineStart)
+                    recognizer.line(line, lineStart, lineTruncated)
                     line.setLength(0)
+                    lineTruncated = false
                     lineStart = offset
                 }
                 DataOutputStream(file.outputStream().buffered(65536)).use { out ->
@@ -151,7 +163,8 @@ class TxtDocument private constructor(
                             val char = if (previousCR) '\n' else raw
                             out.writeChar(char.code)
                             offset++
-                            if (char == '\n') finishLine() else if (line.length <= 160) line.append(char)
+                            if (char == '\n') finishLine() else if (line.length < recognizer.lineLimit) line.append(char)
+                            else lineTruncated = true
                         }
                     }
                     finishLine()

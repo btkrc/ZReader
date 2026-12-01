@@ -1,35 +1,117 @@
-# ZReader
+## 关于 ZReader
 
-Zekalryn 开发的原生 Android 本地小说阅读器，面向中文长篇 TXT 和 EPUB。仓库名称为 zekal-reader，应用标识为 com.zkryn.reader。当前支持通过系统文件选择器批量导入本地 TXT 和普通可重排的非 DRM EPUB 2／3。书架显示已保存的进度，EPUB 可显示书名、作者和内嵌封面。单击书籍继续阅读，长按打开管理。两种格式均支持按目录跳转、分页、连续纵向滚动和阅读位置恢复。TXT 支持编码识别与手动切换。EPUB 复用中文排版引擎和全局阅读样式，保留标题、粗体、斜体等语义样式，并将本地位图按原始宽高比居中显示。后续计划见 [开发路线](ROADMAP.md)。
+ZReader 是一款轻量、开源、完全离线的 Android 本地阅读器，支持 TXT 与 EPUB 格式，专注于极致中文阅读体验。
+
+采用独立实现的中文排版引擎，精细处理文字布局、标点禁则、字距调节与页面对齐，兼顾排版质量、运行效率和屏幕空间利用，为长篇小说阅读而设计。
+
+内置完整的本地备份与恢复系统，支持书架、阅读进度、书签及个性化设置的跨设备迁移。通过文件指纹识别与重新关联机制，即使书籍更名或移动目录，也能准确恢复原有阅读数据。
+
+ZReader 不申请网络权限，不包含广告、追踪、在线书源及云端服务。所有书籍与阅读数据均保存在本地，由用户自主掌控。
+
+以精细排版、流畅交互和极简设计为核心，摒弃不必要的功能与干扰，专注于阅读本身。
+
+让阅读回归纯粹。
+
+## 下载与安装
+
+支持 Android 8.0 及以上版本。
+
+官方网站：
+[read.zkryn.com](https://read.zkryn.com)
+
+GitHub Releases
+
+Gitee Releases（待发布）
+
 
 ## 本地构建
 
-安装 Android SDK Platform 37、Build Tools 36.0.0 和 JDK 25。在 Android Studio 中打开仓库根目录并选择对应的 Gradle JDK。命令行构建时将 JAVA_HOME 指向 JDK，由 Android Studio 生成 local.properties 或使用 ANDROID_HOME 指定 SDK。
+### 环境要求
 
-在 Windows PowerShell 的仓库根目录执行：
+安装 Android SDK Platform 37、Build Tools 36.0.0 和 JDK 25。使用 Android Studio 时，打开仓库根目录并将 Gradle JDK 设为 JDK 25。通过命令行构建时，将 `JAVA_HOME` 指向 JDK。SDK 路径可由 Android Studio 写入 `local.properties`，也可通过 `ANDROID_HOME` 指定。
+
+首次构建需要下载 Gradle 与编译依赖。缓存齐全后可在命令末尾添加 `--offline`。
+
+### 构建与测试
+
+在仓库根目录运行 JVM 单元测试并构建 Debug APK。
+
+**Windows（PowerShell）**
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
 ```
 
-首次构建需要取得 Gradle 与编译依赖。缓存齐全后可添加 --offline。产物位于 app/build/outputs/apk/debug/app-debug.apk，最低运行版本为 Android 8.0（API 26）。应用运行完全离线。
+**Linux**
 
-命令行执行 `.\gradlew.bat :app:assembleRelease` 可生成未签名 Release APK。真机覆盖安装时，在 Android Studio 使用原发布密钥生成签名 APK。
+```sh
+sh ./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+
+**macOS**
+
+```sh
+sh ./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+
+Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。应用最低支持 Android 8.0（API 26），运行时完全离线。
+
+### 构建 Release
+
+在仓库根目录构建未签名 Release APK。
+
+**Windows（PowerShell）**
+
+```powershell
+.\gradlew.bat :app:assembleRelease
+```
+
+**Linux**
+
+```sh
+sh ./gradlew :app:assembleRelease
+```
+
+**macOS**
+
+```sh
+sh ./gradlew :app:assembleRelease
+```
+
+未签名 Release APK 位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。覆盖安装已发布版本时，请在 Android Studio 中使用同一发布密钥生成签名 APK。
 
 ## 代码组织
 
-保留单一 app 模块，按职责分包，随功能落地创建目录。
+项目使用单一 `app` 模块，Kotlin 源码按职责分包。
 
-| com.zkryn.reader 下的位置 | 职责 | 阶段 |
-| --- | --- | --- |
-| MainActivity.kt | Android 入口、系统窗口和主题装配 | 已有 |
-| ui/bookshelf、ui/theme | 书架展示与统一 Material 3 主题 | 已有 |
-| reader | TXT 分段解码与章节索引，EPUB 容器、目录、正文及本地资源解析 | 已有 |
-| ui/reader | 共享中文排版、目录、阅读设置、翻页与连续滚动 | 已有 |
-| data | SAF 文件读取授权、Room 书架记录及进度字段 | 已有 |
-
-Room 2.8.4 保存文档 URI、显示书名、格式、作者、封面引用、导入时间和进度，以 URI 主键避免重复记录。KSP 2.3.9 在构建时生成数据库实现。两者采用 Apache-2.0。TXT 封面由书名和稳定配色在本地生成。重新选择同一文档可恢复读取授权，文件移动后若系统返回新 URI，可重新导入并移除旧记录。EPUB 资源从本地 ZIP 读取，仅处理支持的静态内容。
+| `com.zkryn.reader` 下的位置 | 职责 |
+| --- | --- |
+| `MainActivity.kt` | Android 入口、系统窗口和主题装配 |
+| `ui/bookshelf`、`ui/theme` | 书架展示与统一 Material 3 主题 |
+| `reader` | TXT 分段解码与章节索引，EPUB 容器、目录、正文及本地资源解析 |
+| `ui/reader` | 共享中文排版、目录、阅读设置、翻页与连续滚动 |
+| `data` | SAF 文件授权、Room 书架及阅读数据存储 |
+| `backup` | 本地备份与恢复、书籍指纹及源文件关联 |
 
 ## 许可
 
-正式许可条款待作者确认。
+Copyright 2026 Zekalryn
+
+ZReader 自有源码采用 GNU 通用公共许可证第 3 版（GPL-3.0-only）。英文原文见 [LICENSE](LICENSE)。第三方组件沿用各自的版权声明和许可证。应用「关于」页可离线查看项目许可证、第三方 Apache 2.0 许可证，以及 Protobuf 和 RE2/J 的 BSD-3-Clause 声明。
+
+## 关于命名
+
+Z 代表 Zero：零网络、零广告、零追踪。
+
+当然，你也可以叫它「零阅」。
+
+
+## 关于开发者
+
+ZReader 由独立开发者 Zekalryn 开发及维护。
+
+- 个人品牌：zkryn
+- 个人博客：[zkryn.com](https://zkryn.com)
+- GitHub：[btkrc](https://github.com/btkrc)
+
+Copyright © 2026 Zekalryn.

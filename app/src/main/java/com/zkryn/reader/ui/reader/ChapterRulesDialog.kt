@@ -1,3 +1,11 @@
+/*
+ * Project: ZReader
+ * Copyright (C) 2026 Zekalryn
+ * Author: Zekalryn
+ * Website: https://read.zkryn.com
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
 package com.zkryn.reader.ui.reader
 
 import androidx.compose.foundation.layout.*
@@ -6,44 +14,52 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.zkryn.reader.R
+import com.zkryn.reader.failureText
 import com.zkryn.reader.reader.Chapter
 import com.zkryn.reader.reader.ChapterRecognizer
+import com.zkryn.reader.reader.ChapterRule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun ChapterRulesDialog(model: ReaderModel, close: () -> Unit) {
+    val context = LocalContext.current
     var pattern by remember { mutableStateOf(model.rule) }
     var samples by remember { mutableStateOf("") }
     var previews by remember { mutableStateOf<List<Chapter>?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val valid = pattern.length <= 256 && runCatching { Regex(pattern) }.isSuccess
+    fun supported(value: String) = value.length <= ChapterRule.MAX_PATTERN &&
+        (value.isBlank() || ChapterRule.compile(value) != null)
+    val valid = remember(pattern) { supported(pattern.trim()) }
     fun edit(value: String) {
         pattern = value
         previews = null
         error = null
-        model.previewRuleChange(value.trim().takeIf { it.length <= 256 && runCatching { Regex(it) }.isSuccess })
+        model.previewRuleChange(value.trim().takeIf(::supported))
     }
     fun goBack() {
         model.flushRuleChange()
         close()
     }
-    AlertDialog(onDismissRequest = ::goBack, title = { Text("章节识别") }, text = {
+    AlertDialog(onDismissRequest = ::goBack, title = { Text(stringResource(R.string.chapter_rules)) }, text = {
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-            Text("留空时自动识别。可用章节样本生成规则，或输入自己的正则。")
+            Text(stringResource(R.string.rules_help))
             OutlinedTextField(samples, { samples = it.take(1200) }, enabled = !loading,
-                label = { Text("章节样本，每行一条") }, minLines = 2, maxLines = 4)
+                label = { Text(stringResource(R.string.chapter_samples)) }, minLines = 2, maxLines = 4)
             TextButton(enabled = !loading && samples.isNotBlank(), onClick = {
                 val inferred = ChapterRecognizer.infer(samples.lines())
-                if (inferred == null) error = "需要至少两个编号不同、格式相近的标题样本"
+                if (inferred == null) error = context.getString(R.string.invalid_samples)
                 else edit(inferred)
-            }) { Text("从样本生成规则") }
+            }) { Text(stringResource(R.string.generate_rule)) }
             OutlinedTextField(pattern, ::edit, enabled = !loading, isError = !valid,
-                label = { Text("自定义规则") }, maxLines = 3)
-            if (!valid) Text("请检查正则语法，长度上限为 256 字符。")
+                label = { Text(stringResource(R.string.custom_rule)) }, maxLines = 3)
+            if (!valid) Text(stringResource(R.string.invalid_rule))
             TextButton(enabled = valid && !loading, onClick = {
                 val requested = pattern.trim()
                 loading = true
@@ -55,27 +71,27 @@ internal fun ChapterRulesDialog(model: ReaderModel, close: () -> Unit) {
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (failure: Exception) {
-                        error = failure.localizedMessage ?: "无法生成预览"
+                        error = context.failureText(failure, R.string.preview_failed)
                     } finally {
                         loading = false
                     }
                 }
-            }) { Text("预览匹配结果") }
+            }) { Text(stringResource(R.string.preview_matches)) }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             previews?.let { chapters ->
-                if (chapters.isEmpty()) Text("未找到章节")
+                if (chapters.isEmpty()) Text(stringResource(R.string.no_chapters_found))
                 else {
-                    Text(if (chapters.all { it.headingLength == 0 }) "已使用自动分段。"
-                        else "预览至多显示 30 条标题。")
-                    chapters.forEach { Text(it.title, Modifier.padding(vertical = 3.dp)) }
+                    Text(if (chapters.all { it.headingLength == 0 }) stringResource(R.string.automatic_sections)
+                        else stringResource(R.string.preview_limit))
+                    chapters.forEach { Text(it.displayTitle(isEpub = false), Modifier.padding(vertical = 3.dp)) }
                 }
             }
             TextButton(enabled = valid && !loading && pattern.isNotBlank() &&
                 previews?.any { it.headingLength > 0 } == true, onClick = {
                 model.addGlobalChapterRule(pattern.trim())
                 close()
-            }) { Text("加入全局自动规则库") }
+            }) { Text(stringResource(R.string.save_global_rule)) }
         }
-    }, confirmButton = { TextButton(onClick = ::goBack) { Text("返回目录") } })
+    }, confirmButton = { TextButton(onClick = ::goBack) { Text(stringResource(R.string.back_to_contents)) } })
 }
