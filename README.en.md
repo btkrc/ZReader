@@ -41,6 +41,8 @@ ZReader supports Android 8.0 and later.
 
 [Gitee Releases](https://gitee.com/btkrc/ZReader/releases/latest)
 
+*If Gitee adds a `.zip` extension to the downloaded APK, remove `.zip` and install the APK directly. No extraction is needed.*
+
 ## Build locally
 
 ### Requirements
