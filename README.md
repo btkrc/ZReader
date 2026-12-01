@@ -37,9 +37,9 @@ ZReader 内置独立设计的本地备份与恢复系统，让阅读数据不再
 官方网站：
 [read.zkryn.com](https://read.zkryn.com)
 
-GitHub Releases
+[GitHub Releases](https://github.com/btkrc/ZReader/releases/latest)
 
-Gitee Releases（待发布）
+[Gitee Releases](https://gitee.com/btkrc/ZReader/releases/download/v0.1.0/ZReader-v0.1.0.apk)
 
 
 ## 本地构建
@@ -112,8 +112,6 @@ sh ./gradlew :app:assembleRelease
 | `backup` | 本地备份与恢复、书籍指纹及源文件关联 |
 
 ## 许可
-
-Copyright 2026 Zekalryn
 
 ZReader 自有源码采用 GNU 通用公共许可证第 3 版（GPL-3.0-only）。英文原文见 [LICENSE](LICENSE)。第三方组件沿用各自的版权声明和许可证。应用「关于」页可离线查看项目许可证、第三方 Apache 2.0 许可证，以及 Protobuf 和 RE2/J 的 BSD-3-Clause 声明。
 

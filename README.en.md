@@ -37,9 +37,9 @@ ZReader supports Android 8.0 and later.
 
 [Official website (read.zkryn.com)](https://read.zkryn.com)
 
-GitHub Releases
+[GitHub Releases](https://github.com/btkrc/ZReader/releases/latest)
 
-Gitee Releases (pending)
+[Gitee Releases](https://gitee.com/btkrc/ZReader/releases/download/v0.1.0/ZReader-v0.1.0.apk)
 
 ## Build locally
 
@@ -111,8 +111,6 @@ The project uses a single `app` module, with Kotlin packages organized by respon
 | `backup` | Local backup and restore, book fingerprints, and source file linking |
 
 ## License
-
-Copyright 2026 Zekalryn
 
 ZReader's own source code is licensed under the GNU General Public License, version 3 only (GPL-3.0-only). See [LICENSE](LICENSE) for the full English text. Third-party components retain their original copyright and license notices. The app's About page provides offline access to the project license, the third-party Apache 2.0 license, and BSD-3-Clause notices for Protobuf and RE2/J.
 
