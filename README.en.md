@@ -39,7 +39,7 @@ ZReader supports Android 8.0 and later.
 
 [GitHub Releases](https://github.com/btkrc/ZReader/releases/latest)
 
-[Gitee Releases](https://gitee.com/btkrc/ZReader/releases/download/v0.1.0/ZReader-v0.1.0.apk)
+[Gitee Releases](https://gitee.com/btkrc/ZReader/releases/latest)
 
 ## Build locally
 

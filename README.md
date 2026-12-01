@@ -39,7 +39,7 @@ ZReader 内置独立设计的本地备份与恢复系统，让阅读数据不再
 
 [GitHub Releases](https://github.com/btkrc/ZReader/releases/latest)
 
-[Gitee Releases](https://gitee.com/btkrc/ZReader/releases/download/v0.1.0/ZReader-v0.1.0.apk)
+[Gitee Releases](https://gitee.com/btkrc/ZReader/releases/latest)
 
 
 ## 本地构建
