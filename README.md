@@ -1,3 +1,5 @@
+简体中文 · [English](README.en.md)
+
 ## 关于 ZReader
 
 ZReader 是一款轻量、开源、完全离线的 Android 本地阅读器，支持 TXT 与 EPUB 格式，专注于极致中文阅读体验。
