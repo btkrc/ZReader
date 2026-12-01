@@ -120,11 +120,10 @@ The Z stands for **Zero**. Zero network access, zero ads, and zero tracking.
 
 You can also call it **零阅** (Língyuè).
 
-## About the developer
+## About the author
 
 ZReader is built and maintained by Zekalryn, an independent developer.
 
-- Personal brand **zkryn**
 - Personal blog [zkryn.com](https://zkryn.com)
 - GitHub [btkrc](https://github.com/btkrc)
 

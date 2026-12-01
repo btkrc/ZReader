@@ -122,11 +122,10 @@ Z 代表 Zero：零网络、零广告、零追踪。
 当然，你也可以叫它「零阅」。
 
 
-## 关于开发者
+## 关于作者
 
 ZReader 由独立开发者 Zekalryn 开发及维护。
 
-- 个人品牌：zkryn
 - 个人博客：[zkryn.com](https://zkryn.com)
 - GitHub：[btkrc](https://github.com/btkrc)
 
