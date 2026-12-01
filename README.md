@@ -40,6 +40,7 @@ ZReader 内置独立设计的本地备份与恢复系统，让阅读数据不再
 [GitHub Releases](https://github.com/btkrc/ZReader/releases/latest)
 
 [Gitee Releases](https://gitee.com/btkrc/ZReader/releases/latest)
+
 *若Gitee下载的 APK 被自动添加 ".zip" 后缀，删除 ".zip" 后即可安装，无需解压。*
 
 
