@@ -100,6 +100,8 @@ sh ./gradlew :app:assembleRelease
 
 未签名 Release APK 位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。覆盖安装已发布版本时，请在 Android Studio 中使用同一发布密钥生成签名 APK。
 
+**构建说明： 本项目暂未实现可复现构建（Reproducible Builds）。由于构建环境、工具链及签名密钥等因素，自行编译的 APK 与官方发行版的 SHA-256 哈希值可能不同。**
+
 ## 代码组织
 
 项目使用单一 `app` 模块，Kotlin 源码按职责分包。

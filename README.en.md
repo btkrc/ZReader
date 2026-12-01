@@ -99,6 +99,9 @@ sh ./gradlew :app:assembleRelease
 
 The unsigned Release APK is written to `app/build/outputs/apk/release/app-release-unsigned.apk`. To install over a previously released build, use Android Studio to sign the APK with the same release key.
 
+**Build Notes: Reproducible builds are not currently guaranteed. Due to differences in build environments, toolchains, and signing keys, the SHA-256 hash of a locally built APK may differ from that of the official release.**
+
+
 ## Code organization
 
 The project uses a single `app` module, with Kotlin packages organized by responsibility.
