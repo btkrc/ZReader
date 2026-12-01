@@ -44,6 +44,7 @@ private val sortKey = stringPreferencesKey("sort")
 private val resumeOnStartupKey = booleanPreferencesKey("resume_on_startup")
 private val backgroundFileKey = stringPreferencesKey("background_file")
 private val backgroundMaskKey = intPreferencesKey("background_mask")
+internal const val DEFAULT_BACKGROUND_MASK = 100
 private val bookDirectoryKey = stringPreferencesKey("book_directory")
 
 internal suspend fun Context.savedBookDirectory(): DirectoryLocation? =
@@ -89,7 +90,7 @@ class ShelfModel(app: Application) : AndroidViewModel(app) {
         private set
     internal var backgroundFile by mutableStateOf<String?>(null)
         private set
-    internal var backgroundMask by mutableIntStateOf(35)
+    internal var backgroundMask by mutableIntStateOf(DEFAULT_BACKGROUND_MASK)
         private set
     internal var changingBackground by mutableStateOf(false)
         private set
@@ -112,7 +113,7 @@ class ShelfModel(app: Application) : AndroidViewModel(app) {
                     sort = ShelfSort.entries.firstOrNull { it.name == data[sortKey] } ?: ShelfSort.RECENT
                     resumeOnStartup = data[resumeOnStartupKey] ?: false
                     backgroundFile = data[backgroundFileKey]
-                    backgroundMask = data[backgroundMaskKey]?.coerceIn(0, 100) ?: 35
+                    backgroundMask = data[backgroundMaskKey]?.coerceIn(0, 100) ?: DEFAULT_BACKGROUND_MASK
                 }
             } catch (_: java.io.IOException) {
                 message = getApplication<Application>().getString(R.string.load_app_settings_failed)

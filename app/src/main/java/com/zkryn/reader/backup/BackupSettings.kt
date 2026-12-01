@@ -11,6 +11,7 @@ package com.zkryn.reader.backup
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
+import com.zkryn.reader.ui.bookshelf.DEFAULT_BACKGROUND_MASK
 import com.zkryn.reader.ui.bookshelf.ShelfSort
 import com.zkryn.reader.ui.bookshelf.shelfStore
 import com.zkryn.reader.ui.reader.*
@@ -78,7 +79,7 @@ internal data class BackupSettings(val sort: ShelfSort, val resume: Boolean, val
 internal suspend fun Context.snapshotSettings(): BackupSettings {
     val s = shelfStore.data.first()
     return BackupSettings(ShelfSort.valueOf(s[stringPreferencesKey("sort")] ?: "RECENT"),
-        s[booleanPreferencesKey("resume_on_startup")] ?: false, s[intPreferencesKey("background_mask")] ?: 35,
+        s[booleanPreferencesKey("resume_on_startup")] ?: false, s[intPreferencesKey("background_mask")] ?: DEFAULT_BACKGROUND_MASK,
         s[stringPreferencesKey("background_file")], ThemeMode.valueOf(appearanceStore.data.first()[stringPreferencesKey("theme")] ?: "SYSTEM"), readingPreferences().first(),
         globalChapterRules().toSet())
 }
