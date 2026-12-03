@@ -320,6 +320,53 @@ class TxtReaderTest {
         }
     }
 
+    @Test fun longPressSearchesSelectedBodyInBothModes() {
+        val file = File.createTempFile("selected-text-", ".txt", app.cacheDir)
+        val uri = Uri.fromFile(file).toString()
+        val db = ShelfDatabase.open(app)
+        val priorQuery = runBlocking { app.lastBodySearch() }
+        try {
+            file.writeText("苹果。\n苹果。\n苹。")
+            db.books().add(Book(uri, "选区测试", 0))
+            for (continuous in listOf(false, true)) {
+                runBlocking { app.saveReadingPreferences(ReadingPreferences(continuous = continuous,
+                    horizontalMargin = 0, topMargin = 0, indent = 0)) }
+                ActivityScenario.launch<ReaderActivity>(Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)).use {
+                    val tag = if (continuous) "continuous-body" else "paged-body"
+                    ui.waitUntil(15_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+                    if (!continuous) ui.awaitReader()
+                    val body = ui.onNodeWithTag(tag)
+                    if (continuous) {
+                        // 原生 GestureDetector 的长按计时使用系统时钟。
+                        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+                        var x = 0
+                        var y = 0
+                        val bounds = body.fetchSemanticsNode().boundsInRoot
+                        it.onActivity { activity ->
+                            val pos = IntArray(2)
+                            activity.findViewById<android.view.View>(android.R.id.content).getLocationOnScreen(pos)
+                            x = pos[0] + bounds.left.toInt() + 8
+                            y = pos[1] + bounds.top.toInt() + 8
+                        }
+                        android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                            automation.executeShellCommand("input swipe $x $y $x $y 800")
+                        ).use { stream -> stream.readBytes() }
+                    } else body.performTouchInput { longClick(androidx.compose.ui.geometry.Offset(8f, 8f)) }
+                    val search = app.getString(R.string.selection_search)
+                    ui.waitUntil(15_000) { ui.onAllNodesWithText(search).fetchSemanticsNodes().isNotEmpty() }
+                    ui.onNodeWithText(search).performClick()
+                    waitForText(app.getString(R.string.search_result_count, 2))
+                    ui.onNodeWithText("苹果").assertIsDisplayed()
+                }
+            }
+        } finally {
+            runBlocking { app.saveLastBodySearch(priorQuery) }
+            db.books().remove(uri)
+            db.close()
+            file.delete()
+        }
+    }
+
     @Test fun continuousSearchCentersMatchAfterEachJump() {
         val file = File.createTempFile("continuous-search-", ".txt", app.cacheDir)
         val uri = Uri.fromFile(file).toString()
@@ -687,7 +734,7 @@ class TxtReaderTest {
                 input.performTextReplacement("石板路")
                 input.performKeyInput { pressKey(Key.Enter) }
                 waitForText("共 60 条结果")
-                assertEquals("石板路", runBlocking { app.lastBodySearch() })
+                ui.waitUntil(15_000) { runBlocking { app.lastBodySearch() } == "石板路" }
                 ui.onNodeWithText("退出搜索").performClick()
                 ui.awaitReader()
                 ui.onNodeWithText("恢复原进度").assertDoesNotExist()

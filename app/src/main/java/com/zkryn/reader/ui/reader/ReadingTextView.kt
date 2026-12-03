@@ -22,7 +22,8 @@ internal class ReadingTextView(context: Context) : View(context) {
     var ink = 0
         set(value) { if (field != value) { field = value; invalidate() } }
     private var engine: ChineseLayout? = null
-    private var raw = ""
+    var raw = ""
+        private set
     var sourceOffset = 0L
     var searchMatches: SearchMatches? = null
         private set

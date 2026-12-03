@@ -25,7 +25,7 @@ import kotlinx.coroutines.*
 
 /** 将相邻正文合并排版，保留首行字符位置，使跨块段落仍能自然换行。 */
 internal class ContinuousText(context: Context, private val model: ReaderModel, first: Page,
-    searchOffset: Long?, openMenu: () -> Unit) : ScrollView(context) {
+    searchOffset: Long?, val select: (BodySelection) -> Unit, openMenu: () -> Unit) : ScrollView(context) {
     private val body = ReadingTextView(context)
     private var engine: ChineseLayout? = null
     private var pixelAnchor: Pair<Long, Int>? = null
@@ -38,6 +38,11 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
     private var headings = emptyList<Chapter>()
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean = true
+        override fun onLongPress(event: MotionEvent) {
+            val selection = body.plan.select(body.raw, event.x, event.y, body.paddingLeft.toFloat(),
+                (body.paddingTop - scrollY).toFloat(), 0f, height, body.sourceOffset)
+            if (selection != null) select(selection) else openMenu()
+        }
         override fun onSingleTapUp(event: MotionEvent): Boolean {
             if (event.x in width / 3f..width * 2f / 3f && event.y in height / 3f..height * 2f / 3f) {
                 openMenu()

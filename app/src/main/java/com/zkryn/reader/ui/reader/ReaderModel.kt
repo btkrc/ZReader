@@ -508,6 +508,18 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     var scrollOffset by mutableStateOf<Long?>(null)
         private set
 
+    suspend fun selectionWordContext(offset: Long, size: Int): Page? {
+        val doc = document ?: return null
+        val start = (offset - WORD_CONTEXT).coerceAtLeast(0L)
+        return withContext(Dispatchers.IO) {
+            try {
+                doc.page(start, limit = (offset - start).toInt() + size + WORD_CONTEXT)
+            } catch (_: IOException) {
+                null
+            }
+        }
+    }
+
     suspend fun adjacent(offset: Long, backwards: Boolean): Page = withContext(Dispatchers.IO) {
         val doc = checkNotNull(document)
         val page = doc.page(offset, backwards)
@@ -608,7 +620,20 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     internal val canStartSearch: Boolean
         get() = !indexing && !busy && !searching && searchDraft.isNotBlank() && document != null
 
+    private var searchFromSelection = false
+
+    fun searchSelection(text: String) {
+        cancelSearch()
+        searchDraft = text
+        searchFromSelection = true
+        startSearch()
+    }
+
     internal suspend fun prepareSearch() {
+        if (searchFromSelection) {
+            searchFromSelection = false
+            return
+        }
         if (searchOrigin != null) searchResults?.let {
             searchDraft = it.query
             return
@@ -646,7 +671,7 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
     fun startSearch() {
         if (!canStartSearch) return
         val book = document ?: return
-        val query = searchDraft.trim()
+        val query = if (searchFromSelection) searchDraft else searchDraft.trim()
         resetSearchResults()
         searchDraft = query
         val version = searchVersion

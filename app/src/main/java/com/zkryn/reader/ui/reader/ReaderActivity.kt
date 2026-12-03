@@ -238,15 +238,24 @@ private fun ReaderScreen(
                         if (continuous) {
                             val landing = model.searchLandingFor(page)
                             key(page, landing) {
-                                androidx.compose.ui.viewinterop.AndroidView(
-                                    factory = { ContinuousText(it, model, page, landing?.offset) { menu = true }
-                                        .also { view -> continuousView = view } },
-                                    update = {
-                                        it.configure(prefs, ink.toArgb(), model.length, model.chapters, model.previewAnchor)
-                                        it.setSearchHits(model.searchResults.takeIf { browsing }, hitColor.toArgb())
-                                    },
-                                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("continuous-body")
-                                )
+                                var selection by remember { mutableStateOf<BodySelection?>(null) }
+                                Box(Modifier.weight(1f).fillMaxWidth()) {
+                                    androidx.compose.ui.viewinterop.AndroidView(
+                                        factory = { ContinuousText(it, model, page, landing?.offset, { selection = it }) { menu = true }
+                                            .also { view -> continuousView = view } },
+                                        update = {
+                                            it.configure(prefs, ink.toArgb(), model.length, model.chapters, model.previewAnchor)
+                                            it.setSearchHits(model.searchResults.takeIf { browsing }, hitColor.toArgb())
+                                        },
+                                        modifier = Modifier.fillMaxSize().testTag("continuous-body")
+                                    )
+                                    selection?.let { selected ->
+                                        SelectionLayer(selected, ink, { selection = null }, {
+                                            model.searchSelection(it)
+                                            dialog = R.string.search
+                                        }, !model.indexing && !model.busy, model::selectionWordContext)
+                                    }
+                                }
                                 ReaderFooter(model, ink, prefs.horizontalMargin, continuous = true)
                             }
                         } else key(model.settingsLayoutRevision) {
@@ -749,6 +758,14 @@ private fun ColumnScope.PagedText(
             motion.settle(currentSheet, previews[next]?.let(::sheetFor), next, commit = false, start = fraction)
         }
     }
+    var selection by remember(visible, drawing) { mutableStateOf<BodySelection?>(null) }
+    val longPress by rememberUpdatedState<(androidx.compose.ui.geometry.Offset) -> Unit> { pos ->
+        selection = drawing?.plan?.select(visible.text, pos.x, pos.y,
+            with(density) { prefs.horizontalMargin.dp.toPx().roundToInt().toFloat() },
+            with(density) { prefs.topMargin.dp.toPx().roundToInt().toFloat() }, drawing.extra,
+            extent.height + with(density) { prefs.topMargin.dp.roundToPx() }, visible.start)
+        if (selection == null) openMenu()
+    }
     val keyTurn: (Boolean) -> Unit = remember { { forward -> currentTurn(forward, 0f) } }
     SideEffect { setVolumeTurn(keyTurn) }
     val tap by rememberUpdatedState<(Float, Float) -> Unit> { x, y ->
@@ -770,7 +787,7 @@ private fun ColumnScope.PagedText(
                     onClick(menuDescription) { openMenu(); true }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures(onLongPress = { openMenu() }) { pos ->
+                    detectTapGestures(onLongPress = { longPress(it) }) { pos ->
                         tap(pos.x / size.width, pos.y / size.height)
                     }
                 }.pointerInput(Unit) {
@@ -799,6 +816,12 @@ private fun ColumnScope.PagedText(
             }
             ReaderFooter(model, ink, prefs.horizontalMargin, continuous = false,
                 position = visible.start, end = if (ready) visible.end else visible.start, pages = if (countedPage) chapterPages else emptyList())
+        }
+        selection?.let { selected ->
+            SelectionLayer(selected, ink, { selection = null }, {
+                model.searchSelection(it)
+                openDialog(R.string.search)
+            }, !model.indexing && !model.busy, model::selectionWordContext)
         }
     }
 }

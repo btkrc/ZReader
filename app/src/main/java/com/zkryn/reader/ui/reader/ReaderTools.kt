@@ -55,7 +55,7 @@ internal fun SearchDialog(model: ReaderModel, listState: LazyListState, jump: (I
     val results = model.searchResults
     val color = searchInk(MaterialTheme.colorScheme.surface)
     LaunchedEffect(model) { model.prepareSearch() }
-    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val keyboard = LocalSoftwareKeyboardController.current
         fun submit() {
             keyboard?.hide()

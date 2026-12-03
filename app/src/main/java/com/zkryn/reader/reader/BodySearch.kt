@@ -27,14 +27,14 @@ internal class SearchMatches(val query: String, val size: Int, private val block
 internal data class SearchExcerpt(val text: String, val start: Int, val end: Int)
 
 internal fun ReadableText.search(query: String, checkpoint: () -> Unit = {}): SearchMatches {
-    require(query.length in 1..128)
+    require(query.isNotEmpty())
     val end = length
     var offset = 0L
     var count = 0
     val blocks = mutableListOf<LongArray>()
     while (offset < end) {
         checkpoint()
-        val window = page(offset, limit = 16_384)
+        val window = page(offset, limit = 16_384 + query.length)
         if (window.text.isEmpty() || window.end <= offset) break
         var from = (offset - window.start).toInt().coerceAtLeast(0)
         while (true) {
