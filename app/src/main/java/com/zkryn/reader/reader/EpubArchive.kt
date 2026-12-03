@@ -161,6 +161,7 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
                     "&ndash;" -> "&#8211;"
                     "&hellip;" -> "&#8230;"
                     "&copy;" -> "&#169;"
+                    "&middot;" -> "&#183;"
                     else -> match.value
                 }
             }
@@ -191,7 +192,7 @@ internal class EpubArchive private constructor(private val zip: ZipFile, private
         private val FONT_ALGORITHMS = setOf(IDPF, "http://ns.adobe.com/pdf/enc#RC")
         private val IMAGE_TYPES = setOf("image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/x-ms-bmp")
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
-        private val XHTML_ENTITIES = Regex("""<!\[CDATA\[[\s\S]*?]]>|&(?:nbsp|mdash|ndash|hellip|copy);""")
+        private val XHTML_ENTITIES = Regex("""<!\[CDATA\[[\s\S]*?]]>|&(?:nbsp|mdash|ndash|hellip|copy|middot);""")
 
         fun open(input: InputStream, cache: File, checkpoint: () -> Unit = {}): EpubArchive {
             val file = ReadingTemporaryFiles.epub(cache)

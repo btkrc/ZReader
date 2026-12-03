@@ -266,6 +266,7 @@ SPDX-License-Identifier: GPL-3.0-only
     <string name="save_reader_prefs_failed">无法保存阅读偏好</string>
     <string name="shelf_record_missing">书架记录不存在</string>
     <string name="index_failed">目录扫描失败：%1$s</string>
+    <string name="epub_index_partial">EPUB 正文扫描中断，仅可浏览已索引的章节。%1$s</string>
     <string name="open_file_failed">无法打开文件</string>
     <string name="save_rule_failed">无法保存章节规则</string>
     <string name="page_count_no_advance">章节分页未向前推进</string>

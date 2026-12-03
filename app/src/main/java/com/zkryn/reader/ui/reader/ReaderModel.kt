@@ -344,7 +344,10 @@ class ReaderModel(private val app: Application) : AndroidViewModel(app) {
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                indexError = app.getString(R.string.index_failed, app.failureText(failure, R.string.read_file_failed))
+                if (document === doc) {
+                    val message = if (doc.chapters.isEmpty()) R.string.index_failed else R.string.epub_index_partial
+                    indexError = app.getString(message, app.failureText(failure, R.string.read_file_failed))
+                }
             } finally {
                 if (document === doc) {
                     length = doc.length

@@ -272,6 +272,7 @@ SPDX-License-Identifier: GPL-3.0-only
     <string name="save_reader_prefs_failed">Could not save reading preferences.</string>
     <string name="shelf_record_missing">The shelf record was not found.</string>
     <string name="index_failed">Could not index the book: %1$s</string>
+    <string name="epub_index_partial">EPUB scanning stopped. Only previously indexed sections are available. %1$s</string>
     <string name="open_file_failed">Could not open the file.</string>
     <string name="save_rule_failed">Could not save the chapter rule.</string>
     <string name="page_count_no_advance">Chapter pagination could not advance.</string>

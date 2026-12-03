@@ -62,6 +62,21 @@ class EpubReaderTest {
         return ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("cat $path"))
     }
 
+    @Test fun scansAnthologyThroughFinalSpineItem() {
+        val path = InstrumentationRegistry.getArguments().getString("anthologySample")
+        org.junit.Assume.assumeNotNull(path)
+        require(path == "/sdcard/Download/zreader-toc-audit.epub")
+        val descriptor = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("cat $path")
+        ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
+            val archive = EpubArchive.open(input, app.cacheDir)
+            EpubText(archive, eager = false) {}.use { book ->
+                while (!book.complete) book.scanNext {}
+                assertTrue(archive.toc.isNotEmpty())
+                assertTrue(book.chapters.map { it.title }.containsAll(archive.toc.map { it.name }))
+            }
+        }
+    }
+
     @Test fun imageHeavyBookKeepsLoadingAcrossForwardAndReverseWindows() {
         openImageSample().use { input ->
             EpubText(EpubArchive.open(input, app.cacheDir)) {}.use { book ->
