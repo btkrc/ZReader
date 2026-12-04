@@ -940,6 +940,26 @@ private fun pageDrawing(
             top = it.top - top, baseline = it.baseline - top, bottom = it.bottom - top)
     }
     val pagePlan = ChineseLayout.Plan(rows, rows.lastOrNull()?.bottom ?: 0f)
+    val chapterIndex = chapters.binarySearchBy(visible.start) { it.offset }
+    val chapter = chapters.getOrNull(if (chapterIndex >= 0) chapterIndex else -chapterIndex - 1)
+    if (chapter?.isVolume == true && chapter.offset in visible.start until visible.end &&
+        chapter.offset + chapter.headingLength <= visible.end && rows.isNotEmpty()) {
+        val start = (chapter.offset - visible.start).toInt()
+        val end = start + chapter.headingLength
+        if (start < end && end <= visible.text.length &&
+            visible.text.substring(0, start).isBlank() && visible.text.substring(end).isBlank()) {
+            // 绘制、选区和搜索高亮共用移动后的行坐标。
+            val dy = ((height - pagePlan.height) / 2f).coerceAtLeast(0f)
+            val centered = rows.map { row ->
+                val left = row.runs.minOf { it.x }
+                val right = row.runs.maxOf { it.x + it.shape.advance }
+                val dx = (width - left - right) / 2f
+                row.copy(top = row.top + dy, baseline = row.baseline + dy, bottom = row.bottom + dy,
+                    runs = row.runs.map { it.copy(x = it.x + dx) })
+            }
+            return PageDrawing(ChineseLayout.Plan(centered, pagePlan.height + dy), 0f, volumeTitle = true)
+        }
+    }
     val display = if (isEpub) pagePlan.centerEpubImages(width) else pagePlan
     val ordinary = visible.end < length && chapters.binarySearchBy(visible.end) { it.offset } < 0
     val hasImage = isEpub && rows.any { row -> row.runs.any { it.shape.image != null } }

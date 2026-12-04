@@ -26,7 +26,7 @@ class IndexedText(
     private val channel = stream.channel
     private val bytes = channel.size()
     private val recognizer = ChapterRecognizer(rule, globalRules)
-    private val indexVersion = if (rule.isNotBlank() || globalRules.isNotEmpty()) 6 else 5
+    private val indexVersion = 7
     private val initialEncoding by lazy {
         if (choice != "自动") choice else {
             val sample = ByteBuffer.allocate(minOf(bytes, 32768L).toInt())
@@ -180,8 +180,8 @@ class IndexedText(
                     require(saved[i].byte > saved[i-1].byte && saved[i].char >= saved[i-1].char)
                 }
                 val n = input.readInt()
-                require(n in 0..100000)
-                val toc = List(n) { Chapter(input.readUTF(), input.readLong(), input.readInt()) }
+                require(n in 0..ChapterRecognizer.MAX_ENTRIES)
+                val toc = List(n) { Chapter(input.readUTF(), input.readLong(), input.readInt(), input.readBoolean()) }
                 require(toc.all { it.offset in 0 until size &&
                     it.title.length in 1..ChapterRecognizer.MAX_STORED_TITLE && it.headingLength.toLong() in 0..(size - it.offset) })
                 require(name in TxtDocument.encodings && input.read() == -1)
@@ -207,7 +207,12 @@ class IndexedText(
                 out.writeInt(current.anchors.size)
                 for (a in current.anchors) { out.writeLong(a.byte); out.writeLong(a.char); out.writeBoolean(a.cr) }
                 out.writeInt(current.titles.size)
-                for (chapter in current.titles) { out.writeUTF(chapter.title); out.writeLong(chapter.offset); out.writeInt(chapter.headingLength) }
+                for (chapter in current.titles) {
+                    out.writeUTF(chapter.title)
+                    out.writeLong(chapter.offset)
+                    out.writeInt(chapter.headingLength)
+                    out.writeBoolean(chapter.isVolume)
+                }
             }
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { tmp.delete() }

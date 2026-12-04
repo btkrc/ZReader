@@ -24,6 +24,9 @@ import com.zkryn.reader.ui.reader.ReaderActivity
 import com.zkryn.reader.ui.reader.ContinuousText
 import com.zkryn.reader.ui.reader.ReadingTextView
 import com.zkryn.reader.ui.reader.ReadingRangeKey
+import com.zkryn.reader.ui.reader.PageRowsKey
+import com.zkryn.reader.ui.reader.ChineseLayout
+import com.zkryn.reader.ui.reader.select
 import com.zkryn.reader.ui.reader.projectBody
 import com.zkryn.reader.ui.reader.ReadingPreferences
 import com.zkryn.reader.ui.reader.TapAction
@@ -250,6 +253,43 @@ class TxtReaderTest {
                 assertTrue("章首页应包含标题和正文", page.last > firstChapter.indexOf('\n') + 30)
                 ui.readerNext()
                 ui.waitUntil(15000) { range()?.first == page.last + 1 }
+            }
+        } finally {
+            db.books().remove(uri)
+            db.close()
+            file.delete()
+        }
+    }
+
+    @Test fun onlyStandaloneVolumePageCentersItsTitleAndHitTargets() {
+        val file = File.createTempFile("volume-page-", ".txt", app.cacheDir)
+        val uri = Uri.fromFile(file).toString()
+        val db = ShelfDatabase.open(app)
+        val title = "第一卷 如坠地狱"
+        val nextTitle = "第二卷 云开见日"
+        try {
+            file.writeText("$title\n\n$nextTitle\n这里有正文。\n第一章 开始\n" + "正文继续。".repeat(120))
+            db.books().add(Book(uri, "卷标题排版测试", 0))
+            ActivityScenario.launch<ReaderActivity>(Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)).use {
+                ui.awaitReader()
+                val content = ui.onNode(SemanticsMatcher.keyIsDefined(PageRowsKey))
+                ui.waitUntil(15_000) { content.fetchSemanticsNode().config[PageRowsKey].first().top > 10f }
+                val node = content.fetchSemanticsNode()
+                val row = node.config[PageRowsKey].single()
+                val left = row.runs.minOf { run -> run.x }
+                val right = row.runs.maxOf { run -> run.x + run.shape.advance }
+                assertEquals(node.boundsInRoot.width / 2f, (left + right) / 2f, 1f)
+                assertEquals(node.boundsInRoot.height / 2f, (row.top + row.bottom) / 2f, 1f)
+                val plan = ChineseLayout.Plan(listOf(row), row.bottom)
+                val firstRun = row.runs.first()
+                val selection = plan.select("$title\n\n", firstRun.x + firstRun.shape.advance / 2f,
+                    (row.top + row.bottom) / 2f, 0f, 0f, 0f, node.boundsInRoot.height.toInt(), 0)
+                assertEquals(0, selection?.cells?.get(selection.first)?.start)
+                assertNull(plan.select("$title\n\n", left + 1f, 1f, 0f, 0f, 0f,
+                    node.boundsInRoot.height.toInt(), 0))
+                ui.readerNext()
+                ui.waitUntil(15_000) { content.fetchSemanticsNode().config[PageRowsKey].size >= 2 }
+                assertEquals(0f, content.fetchSemanticsNode().config[PageRowsKey].first().top, .01f)
             }
         } finally {
             db.books().remove(uri)

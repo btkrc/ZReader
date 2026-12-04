@@ -30,14 +30,37 @@ class ChapterRecognizerTest {
         IndexedText(file.inputStream(), "UTF-8", "", index).use { doc ->
             doc.scanUntil(Long.MAX_VALUE)
             assertEquals(titles, doc.chapters.map { it.title })
+            assertEquals(listOf(titles[0], titles[3]), doc.chapters.filter { it.isVolume }.map { it.title })
             assertEquals(source, doc.page(0, limit = source.length).text)
             doc.persist()
         }
-        java.io.RandomAccessFile(index, "rw").use { it.writeInt(4) }
+        IndexedText(file.inputStream(), "UTF-8", "", index).use { doc ->
+            assertTrue(doc.restore())
+            assertEquals(listOf(titles[0], titles[3]), doc.chapters.filter { it.isVolume }.map { it.title })
+        }
+        java.io.RandomAccessFile(index, "rw").use { it.writeInt(6) }
         IndexedText(file.inputStream(), "UTF-8", "", index).use { doc ->
             assertFalse(doc.restore())
             doc.scanUntil(Long.MAX_VALUE)
             assertEquals(titles, doc.chapters.map { it.title })
+        }
+    }
+
+    @Test fun mixedChapterSamplesGenerateOneSafeRuleAcrossPrefixes() {
+        val chapters = listOf("初入修仙界 第一章 山边小村", "第二章 青牛镇",
+            "魔道入侵 第三章 选择", "一方风云 第四章 故人")
+        val titles = listOf("第一卷 初入修仙界") + chapters.take(2) +
+            listOf("第二卷 魔道入侵") + chapters.drop(2)
+        val text = titles.joinToString("\n") { "$it\n" + "他们读到了 第三章 的结尾。\n".repeat(20) }
+        val inferred = checkNotNull(ChapterRecognizer.infer(chapters))
+        assertNotNull(ChapterRule.compile(inferred))
+        for (rule in listOf("", inferred)) {
+            val source = if (rule.isEmpty()) text else text.replace("他们读到了 第三章 的结尾。", "普通正文。")
+            TxtDocument.build(source.byteInputStream(), temp.root, "UTF-8", rule).use { doc ->
+                assertEquals(titles, doc.chapters.map { it.title })
+                assertEquals(listOf(titles[0], titles[3]), doc.chapters.filter { it.isVolume }.map { it.title })
+                for (chapter in doc.chapters) assertEquals(source.indexOf(chapter.title).toLong(), chapter.offset)
+            }
         }
     }
 

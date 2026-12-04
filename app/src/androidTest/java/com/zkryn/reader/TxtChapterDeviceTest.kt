@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import com.zkryn.reader.reader.IndexedText
+import com.zkryn.reader.reader.ChapterRecognizer
 import com.zkryn.reader.reader.TxtDocument
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -20,6 +21,42 @@ import java.io.File
 import java.nio.charset.Charset
 
 class TxtChapterDeviceTest {
+    @Test fun againstOriginalImmortalCultivationNovel() {
+        val sample = "/sdcard/Download/凡人修仙传.txt"
+        assumeTrue(InstrumentationRegistry.getArguments().getString("chapterSample") == sample)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val file = File.createTempFile("prefixed-chapters-", ".txt", inst.targetContext.cacheDir)
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("cat $sample")).use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            val original = file.readText(Charset.forName("GB18030")).replace("\r\n", "\n").replace('\r', '\n')
+            val supplied = "^.{0,30}第[零〇一二三四五六七八九十百千万两0-9]+章.*$"
+            val reference = Regex(supplied)
+            val expected = original.lineSequence().map(String::trim).filter(reference::matches).toList()
+            assertEquals(2451, expected.size)
+            val samples = expected.distinctBy { it.substringBefore('第') }.take(4)
+            val inferred = checkNotNull(ChapterRecognizer.infer(samples))
+            for (rule in listOf("", supplied, inferred)) {
+                IndexedText(file.inputStream(), "自动", rule).use { book ->
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    book.scanUntil(Long.MAX_VALUE)
+                    val matched = book.chapters.filter { reference.matches(it.title) }
+                    assertEquals("规则 $rule 的章节数", expected.size, matched.size)
+                    for ((index, chapter) in matched.withIndex()) {
+                        assertEquals("目录第 $index 项", expected[index], chapter.title)
+                        assertEquals(chapter.title, original.substring(chapter.offset.toInt(),
+                            chapter.offset.toInt() + chapter.headingLength).trim())
+                        assertFalse(chapter.isVolume)
+                    }
+                    Log.i("TxtChapterRegression", "目录=${book.chapters.size} 匹配=${matched.size} 耗时=${android.os.SystemClock.elapsedRealtime() - started}ms")
+                }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun realNovelKeepsChapterBoundariesAndCompleteText() {
         val sample = InstrumentationRegistry.getArguments().getString("chapterSample")
         assumeTrue(sample == "/sdcard/Download/我欲封天.txt")

@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -40,11 +41,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-internal data class PageDrawing(val plan: ChineseLayout.Plan, val extra: Float) {
+internal data class PageDrawing(val plan: ChineseLayout.Plan, val extra: Float, val volumeTitle: Boolean = false) {
     fun draw(scope: DrawScope, ink: Color, page: Page, matches: SearchMatches?, hitColor: Color) = with(scope) {
         drawIntoCanvas {
             plan.draw(it.nativeCanvas, ink.toArgb(), extra)
             if (matches != null) plan.drawSearchHits(it.nativeCanvas, page.text, page.start, matches, hitColor.toArgb(), extra)
+        }
+        if (volumeTitle) {
+            val width = 48.dp.toPx()
+            drawRect(ink.copy(alpha = .25f), Offset((size.width - width) / 2f, plan.height + 16.dp.toPx()),
+                Size(width, 1.dp.toPx()))
         }
     }
 }

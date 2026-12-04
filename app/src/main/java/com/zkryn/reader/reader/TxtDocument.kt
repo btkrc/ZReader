@@ -13,7 +13,7 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.Charset
 
-data class Chapter(val title: String, val offset: Long, val headingLength: Int = title.length)
+data class Chapter(val title: String, val offset: Long, val headingLength: Int = title.length, val isVolume: Boolean = false)
 internal const val GENERATED_EPUB_SECTION = "\u0000epub-section:"
 data class Page(
     val text: String, val start: Long, val end: Long, val paragraphStart: Boolean = true,

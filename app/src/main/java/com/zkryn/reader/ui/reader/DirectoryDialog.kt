@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
 import com.zkryn.reader.R
+import com.zkryn.reader.ui.theme.LocalNightTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -53,6 +54,9 @@ internal fun DirectoryPage(model: ReaderModel, close: () -> Unit, jump: (Long) -
     val selectedIndex = currentChapterIndex(model.chapters, anchor)
     val chapterState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex.coerceAtLeast(0))
     val bookmarkState = rememberLazyListState()
+    val night = LocalNightTheme.current
+    val volumeBackground = if (night) Color(0xff805300) else Color(0xffffcc57)
+    val volumeInk = if (night) Color(0xfffff2cc) else Color(0xff372400)
     LaunchedEffect(selectedIndex) {
         if (selectedIndex >= 0) chapterState.scrollToItem(selectedIndex)
     }
@@ -85,9 +89,17 @@ internal fun DirectoryPage(model: ReaderModel, close: () -> Unit, jump: (Long) -
                                 val selected = model.chapters.getOrNull(selectedIndex)?.offset == chapter.offset
                                 val colors = MaterialTheme.colorScheme
                                 Text(chapter.displayTitle(model.isEpub), Modifier.fillMaxWidth().semantics { this.selected = selected }
-                                    .background(if (selected) colors.secondaryContainer else Color.Transparent)
+                                    .background(when {
+                                        chapter.isVolume -> volumeBackground
+                                        selected -> colors.secondaryContainer
+                                        else -> Color.Transparent
+                                    })
                                     .clickable { jump(chapter.offset) }.padding(vertical = 10.dp),
-                                    color = if (selected) colors.onSecondaryContainer else colors.onSurface)
+                                    color = when {
+                                        chapter.isVolume -> volumeInk
+                                        selected -> colors.onSecondaryContainer
+                                        else -> colors.onSurface
+                                    })
                                 HorizontalDivider()
                             }
                         }
