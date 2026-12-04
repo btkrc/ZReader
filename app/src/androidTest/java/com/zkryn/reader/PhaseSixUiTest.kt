@@ -229,7 +229,7 @@ class PhaseSixUiTest {
                     ui.onNode(hasText(next) and hasClickAction()).performClick()
                     ui.awaitReader()
                     openDirectory(next)
-                    ui.onNodeWithText("关闭").performClick()
+                    ui.onNodeWithText("退出目录").performClick()
                     val body = ui.onNodeWithTag("paged-body")
                     val chapterStart = source.indexOf(next).toLong()
                     val chapterEnd = source.indexOf("第30章 小径").toLong()

@@ -336,24 +336,25 @@ class TxtReaderTest {
                     ui.waitUntil(15_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
                     if (!continuous) ui.awaitReader()
                     val body = ui.onNodeWithTag(tag)
-                    if (continuous) {
-                        // 原生 GestureDetector 的长按计时使用系统时钟。
-                        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-                        var x = 0
-                        var y = 0
-                        val bounds = body.fetchSemanticsNode().boundsInRoot
+                    val bounds = body.fetchSemanticsNode().boundsInRoot
+                    val down = android.os.SystemClock.uptimeMillis()
+                    fun touch(action: Int) {
                         it.onActivity { activity ->
-                            val pos = IntArray(2)
-                            activity.findViewById<android.view.View>(android.R.id.content).getLocationOnScreen(pos)
-                            x = pos[0] + bounds.left.toInt() + 8
-                            y = pos[1] + bounds.top.toInt() + 8
+                            val origin = IntArray(2)
+                            activity.findViewById<android.view.View>(android.R.id.content).getLocationOnScreen(origin)
+                            val event = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
+                                action, origin[0] + bounds.left + 8, origin[1] + bounds.top + 8, 0)
+                            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                            try { activity.dispatchTouchEvent(event) } finally { event.recycle() }
                         }
-                        android.os.ParcelFileDescriptor.AutoCloseInputStream(
-                            automation.executeShellCommand("input swipe $x $y $x $y 800")
-                        ).use { stream -> stream.readBytes() }
-                    } else body.performTouchInput { longClick(androidx.compose.ui.geometry.Offset(8f, 8f)) }
+                    }
+                    touch(android.view.MotionEvent.ACTION_DOWN)
+                    val hold = android.view.ViewConfiguration.getLongPressTimeout().toLong() + 250
+                    android.os.SystemClock.sleep(hold)
+                    ui.mainClock.advanceTimeBy(hold)
                     val search = app.getString(R.string.selection_search)
-                    ui.waitUntil(15_000) { ui.onAllNodesWithText(search).fetchSemanticsNodes().isNotEmpty() }
+                    ui.waitUntil(15_000) { ui.onAllNodes(hasText(search) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+                    touch(android.view.MotionEvent.ACTION_UP)
                     ui.onNodeWithText(search).performClick()
                     waitForText(app.getString(R.string.search_result_count, 2))
                     ui.onNodeWithText("苹果").assertIsDisplayed()
@@ -439,21 +440,22 @@ class TxtReaderTest {
                 ui.onNode(hasText("第1章 山路") and isSelected()).assertIsDisplayed()
             }
             val tabs = ui.onNodeWithTag("contents-tabs")
-            val close = ui.onNodeWithText("关闭")
+            val close = ui.onNodeWithText("退出目录")
             ActivityScenario.launch<ReaderActivity>(intent).use {
                 openDirectory()
-                val dialogBounds = tabs.fetchSemanticsNode().boundsInRoot
+                val pageBounds = tabs.fetchSemanticsNode().boundsInRoot
                 val closeBounds = close.fetchSemanticsNode().boundsInRoot
                 ui.onNodeWithText("书签").performClick()
                 waitForText("还没有书签")
-                assertEquals(dialogBounds, tabs.fetchSemanticsNode().boundsInRoot)
+                assertEquals(pageBounds, tabs.fetchSemanticsNode().boundsInRoot)
                 assertEquals(closeBounds, close.fetchSemanticsNode().boundsInRoot)
             }
             runBlocking { for (i in 1..40) db.bookmarks().add(Bookmark(uri, i.toLong(), "书签位置 $i")) }
             ActivityScenario.launch<ReaderActivity>(intent).use {
                 openDirectory()
-                val dialogBounds = tabs.fetchSemanticsNode().boundsInRoot
+                val pageBounds = tabs.fetchSemanticsNode().boundsInRoot
                 val closeBounds = close.fetchSemanticsNode().boundsInRoot
+                assertTrue(pageBounds.height >= ui.onNodeWithTag("paged-body").fetchSemanticsNode().boundsInRoot.height)
                 val chapters = ui.onNodeWithTag("chapter-list")
                 val bookmarks = ui.onNodeWithTag("bookmark-list")
                 chapters.performTouchInput { swipeUp() }
@@ -467,7 +469,7 @@ class TxtReaderTest {
                 val chapterTop = chapter.fetchSemanticsNode().boundsInRoot.top
                 chapters.performTouchInput { swipeLeft() }
                 waitForText("删除")
-                assertEquals(dialogBounds, tabs.fetchSemanticsNode().boundsInRoot)
+                assertEquals(pageBounds, tabs.fetchSemanticsNode().boundsInRoot)
                 assertEquals(closeBounds, close.fetchSemanticsNode().boundsInRoot)
                 bookmarks.performScrollToIndex(24)
                 val bookmark = ui.onNodeWithText("书签位置 25")

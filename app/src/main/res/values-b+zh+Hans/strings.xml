@@ -103,6 +103,7 @@ SPDX-License-Identifier: GPL-3.0-only
     <string name="contents">目录</string>
     <string name="layout">排版</string>
     <string name="colors">配色</string>
+    <string name="exit_contents">退出目录</string>
     <string name="contents_title">章节目录</string>
     <string name="indexing_notice">正在建立目录，可继续阅读。</string>
     <string name="no_contents">没有可用目录</string>

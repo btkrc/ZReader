@@ -22,7 +22,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
@@ -44,6 +47,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -211,7 +215,7 @@ private fun ReaderScreen(
         model.jumpToMatch(index)
     }
     SideEffect {
-        val surfacePage = menu || dialog == R.string.settings || dialog == R.string.chapter_rules
+        val surfacePage = menu || dialog == R.string.contents || dialog == R.string.settings || dialog == R.string.chapter_rules
         updateSystemBars(if (surfacePage) palette.surface else paper, if (surfacePage) palette.surface else paper)
         if (prefs.volumePages && dialog == 0 && !menu && page != null) setVolume { forward ->
             if (continuous) continuousView?.turnViewport(forward) else currentTurn?.invoke(forward)
@@ -227,7 +231,10 @@ private fun ReaderScreen(
         }
     }
     Box(Modifier.fillMaxSize().onSizeChanged { windowWidth = it.width }) {
-        Scaffold(containerColor = paper, contentWindowInsets = WindowInsets.safeDrawing) { padding ->
+        Scaffold(
+            modifier = if (dialog == R.string.contents) Modifier.semantics { hideFromAccessibility() } else Modifier,
+            containerColor = paper, contentWindowInsets = WindowInsets.safeDrawing
+        ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
                 Column(Modifier.fillMaxSize()) {
                     if (page == null) {
@@ -347,13 +354,13 @@ private fun ReaderScreen(
         }
         SnackbarHost(notice, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(
             WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)).padding(bottom = if (menu) 124.dp else 16.dp))
-    }
-    when (dialog) {
-        R.string.contents -> DirectoryDialog(model, close = { dialog = 0 }) { offset ->
+        if (dialog == R.string.contents) DirectoryPage(model, close = { dialog = 0 }) { offset ->
             previousEnd = -1
             model.turn(offset, indicateLoading = true)
             dialog = 0
         }
+    }
+    when (dialog) {
         R.string.chapter_rules -> ChapterRulesDialog(model) { dialog = R.string.settings }
         R.string.layout, R.string.colors -> ReaderQuickSettings(model, prefs, dialog) { dialog = 0 }
         R.string.search -> SearchDialog(model, searchList, jump = { index ->
@@ -759,12 +766,13 @@ private fun ColumnScope.PagedText(
         }
     }
     var selection by remember(visible, drawing) { mutableStateOf<BodySelection?>(null) }
-    val longPress by rememberUpdatedState<(androidx.compose.ui.geometry.Offset) -> Unit> { pos ->
+    val longPress by rememberUpdatedState<(androidx.compose.ui.geometry.Offset) -> BodySelection?> { pos ->
         selection = drawing?.plan?.select(visible.text, pos.x, pos.y,
             with(density) { prefs.horizontalMargin.dp.toPx().roundToInt().toFloat() },
             with(density) { prefs.topMargin.dp.toPx().roundToInt().toFloat() }, drawing.extra,
             extent.height + with(density) { prefs.topMargin.dp.roundToPx() }, visible.start)
         if (selection == null) openMenu()
+        selection
     }
     val keyTurn: (Boolean) -> Unit = remember { { forward -> currentTurn(forward, 0f) } }
     SideEffect { setVolumeTurn(keyTurn) }
@@ -787,8 +795,38 @@ private fun ColumnScope.PagedText(
                     onClick(menuDescription) { openMenu(); true }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures(onLongPress = { longPress(it) }) { pos ->
-                        tap(pos.x / size.width, pos.y / size.height)
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            val up = waitForUpOrCancellation()
+                            if (up != null) {
+                                up.consume()
+                                tap(up.position.x / size.width, up.position.y / size.height)
+                            }
+                            true
+                        }
+                        if (ended == true || currentEvent.changes.size != 1) return@awaitEachGesture
+                        val selected = longPress(down.position)
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { it.consume() }
+                                val pointer = event.changes.singleOrNull()
+                                if (pointer == null || pointer.id != down.id) {
+                                    selected?.dragging = false
+                                    while (currentEvent.changes.any { it.pressed }) {
+                                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                    }
+                                    break
+                                }
+                                if (selected != null && pointer.pressed &&
+                                    (selected.dragging || (pointer.position - down.position).getDistance() >= viewConfiguration.touchSlop)) {
+                                    if (!selected.dragging) selected.beginDrag()
+                                    selected.moveDrag(pointer.position)
+                                }
+                            } while (pointer.pressed)
+                        } finally { selected?.dragging = false }
                     }
                 }.pointerInput(Unit) {
                     var distance = 0f

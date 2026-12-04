@@ -109,6 +109,7 @@ SPDX-License-Identifier: GPL-3.0-only
     <string name="contents">Contents</string>
     <string name="layout">Layout</string>
     <string name="colors">Colors</string>
+    <string name="exit_contents">Exit contents</string>
     <string name="contents_title">Table of contents</string>
     <string name="indexing_notice">Building the table of contents. You can keep reading.</string>
     <string name="no_contents">No table of contents</string>

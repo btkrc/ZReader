@@ -13,7 +13,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,7 +30,6 @@ import com.zkryn.reader.R
 import com.zkryn.reader.reader.Page
 import android.icu.text.BreakIterator
 import java.util.Locale
-import kotlin.math.abs
 
 internal data class SelectionCell(val start: Int, val end: Int, val box: Rect, val rowIndex: Int)
 internal class BodySelection(val raw: String, val sourceOffset: Long, val cells: List<SelectionCell>, index: Int) {
@@ -40,6 +38,53 @@ internal class BodySelection(val raw: String, val sourceOffset: Long, val cells:
     var prefix by mutableStateOf("")
     var suffix by mutableStateOf("")
     var adjusted = false
+    var dragging by mutableStateOf(false)
+    private var anchor = 0
+    private var initialEnd = 0
+    private var initial = false
+    private var anchorPrefix = ""
+    private var anchorSuffix = ""
+
+    fun beginDrag(startHandle: Boolean? = null) {
+        dragging = true
+        adjusted = true
+        initial = startHandle == null
+        anchor = if (startHandle == true) last + 1 else first
+        initialEnd = last + 1
+        anchorPrefix = if (startHandle != true) prefix else ""
+        anchorSuffix = if (startHandle != false) suffix else ""
+    }
+
+    fun moveDrag(point: Offset) {
+        var rowDistance = Float.POSITIVE_INFINITY
+        var columnDistance = Float.POSITIVE_INFINITY
+        var index = 0
+        for (i in cells.indices) {
+            val r = cells[i].box
+            val dy = if (initial) point.y - point.y.coerceIn(r.top, r.bottom) else point.y - r.bottom
+            val dx = kotlin.math.abs(point.x - point.x.coerceIn(r.left, r.right))
+            val distance = kotlin.math.abs(dy)
+            if (distance < rowDistance || distance == rowDistance && dx < columnDistance) {
+                index = i
+                rowDistance = distance
+                columnDistance = dx
+            }
+        }
+        val boundary = index + if (point.x >= cells[index].box.center.x) 1 else 0
+        val fixed = if (initial && boundary < anchor) initialEnd else anchor
+        if (boundary == fixed && !initial) {
+            val cell = (if (first < fixed) fixed - 1 else fixed).coerceIn(cells.indices)
+            first = cell
+            last = cell
+            prefix = if (first == anchor) anchorPrefix else ""
+            suffix = if (last + 1 == initialEnd) anchorSuffix else ""
+            return
+        }
+        first = minOf(fixed, boundary)
+        last = (if (initial) maxOf(initialEnd, boundary) else maxOf(fixed, boundary)) - 1
+        prefix = if (first == anchor) anchorPrefix else ""
+        suffix = if (last + 1 == initialEnd) anchorSuffix else ""
+    }
 
     suspend fun expandInitialWord(context: suspend (Long, Int) -> Page?) {
         val cell = cells[first]
@@ -120,10 +165,14 @@ internal fun SelectionLayer(s: BodySelection, ink: Color, close: () -> Unit, sea
     val first = s.cells[s.first]
     val last = s.cells[s.last]
     val selectedText = s.prefix + s.raw.substring(first.start, last.end) + s.suffix
-    LaunchedEffect(s) { s.expandInitialWord(wordContext) }
+    var wordReady by remember(s) { mutableStateOf(false) }
+    LaunchedEffect(s) {
+        s.expandInitialWord(wordContext)
+        wordReady = true
+    }
     BackHandler { close() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        Canvas(Modifier.fillMaxSize().pointerInput(s) { detectTapGestures { close() } }
+        Canvas(Modifier.fillMaxSize()
             .pointerInput(s) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -131,27 +180,28 @@ internal fun SelectionLayer(s: BodySelection, ink: Color, close: () -> Unit, sea
                     val b = s.cells[s.last].box.bottomRight
                     val start = (down.position - a).getDistance() <= (down.position - b).getDistance()
                     val handle = if (start) a else b
-                    if ((down.position - handle).getDistance() > 32.dp.toPx()) return@awaitEachGesture
-                    while (true) {
-                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        val delta = change.position - down.position
-                        if (delta.getDistance() < viewConfiguration.touchSlop) continue
-                        change.consume()
-                        s.adjusted = true
-                        val point = handle + delta
-                        val index = s.cells.indices.minByOrNull {
-                            val rect = s.cells[it].box
-                            val dy = abs(point.y - rect.bottom)
-                            dy * size.width + abs(point.x - if (start) rect.left else rect.right)
-                        } ?: break
-                        if (start) {
-                            s.prefix = ""
-                            s.first = index.coerceAtMost(s.last)
-                        } else {
-                            s.suffix = ""
-                            s.last = index.coerceAtLeast(s.first)
+                    val onHandle = (down.position - handle).getDistance() <= 32.dp.toPx()
+                    var moved = false
+                    down.consume()
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.singleOrNull() ?: break
+                            if (change.id != down.id || change.isConsumed) break
+                            change.consume()
+                            val delta = change.position - down.position
+                            if (delta.getDistance() >= viewConfiguration.touchSlop) moved = true
+                            if (!change.pressed) {
+                                if (!moved && !onHandle) close()
+                                break
+                            }
+                            if (moved && onHandle) {
+                                if (!s.dragging) s.beginDrag(start)
+                                s.moveDrag(handle + delta)
+                            }
                         }
+                    } finally {
+                        s.dragging = false
                     }
                 }
             }) {
@@ -179,7 +229,7 @@ internal fun SelectionLayer(s: BodySelection, ink: Color, close: () -> Unit, sea
             val above = first.box.top.toDp() - 48.dp
             (if (above >= 0.dp) above else last.box.bottom.toDp() + 6.dp).coerceIn(0.dp, (maxHeight - 48.dp).coerceAtLeast(0.dp))
         }
-        Surface(Modifier.align(Alignment.TopCenter).offset(y = menuY), shape = MaterialTheme.shapes.small, shadowElevation = 2.dp) {
+        if (!s.dragging && (wordReady || s.adjusted)) Surface(Modifier.align(Alignment.TopCenter).offset(y = menuY), shape = MaterialTheme.shapes.small, shadowElevation = 2.dp) {
             Row {
                 TextButton(onClick = {
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(

@@ -13,6 +13,7 @@ import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.widget.ScrollView
+import androidx.compose.ui.geometry.Offset
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
 import com.zkryn.reader.R
@@ -36,12 +37,25 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
     private var available = model.length
     private var preferences: ReadingPreferences? = null
     private var headings = emptyList<Chapter>()
-    private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+    private var captured: BodySelection? = null
+    private var owner = -1
+    private var press = Offset.Zero
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private val taps: GestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean = true
         override fun onLongPress(event: MotionEvent) {
             val selection = body.plan.select(body.raw, event.x, event.y, body.paddingLeft.toFloat(),
                 (body.paddingTop - scrollY).toFloat(), 0f, height, body.sourceOffset)
-            if (selection != null) select(selection) else openMenu()
+            if (selection == null) {
+                openMenu()
+                return
+            }
+            captured = selection
+            owner = event.getPointerId(0)
+            press = Offset(event.x, event.y)
+            cancelScrollGesture(event)
+            parent?.requestDisallowInterceptTouchEvent(true)
+            select(selection)
         }
         override fun onSingleTapUp(event: MotionEvent): Boolean {
             if (event.x in width / 3f..width * 2f / 3f && event.y in height / 3f..height * 2f / 3f) {
@@ -70,9 +84,41 @@ internal class ContinuousText(context: Context, private val model: ReaderModel, 
         }
     }
 
+    private fun cancelScrollGesture(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            taps.onTouchEvent(cancel)
+            super.dispatchTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        captured?.let { selection ->
+            val action = event.actionMasked
+            if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                owner = -1
+                selection.dragging = false
+            }
+            if (action == MotionEvent.ACTION_MOVE && event.pointerCount == 1 && event.getPointerId(0) == owner) {
+                val point = Offset(event.x, event.y)
+                if (selection.dragging || (point - press).getDistance() >= touchSlop) {
+                    if (!selection.dragging) selection.beginDrag()
+                    selection.moveDrag(point)
+                }
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_DOWN) {
+                captured = null
+                parent?.requestDisallowInterceptTouchEvent(false)
+                selection.dragging = false
+            }
+            if (action != MotionEvent.ACTION_DOWN) return true
+        }
         taps.onTouchEvent(event)
-        return super.dispatchTouchEvent(event)
+        super.dispatchTouchEvent(event)
+        return true
     }
 
     private fun topPosition(): Pair<Long, Int> {

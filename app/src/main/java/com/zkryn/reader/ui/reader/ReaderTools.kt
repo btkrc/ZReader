@@ -34,18 +34,30 @@ import androidx.compose.ui.window.DialogProperties
 import com.zkryn.reader.R
 import com.zkryn.reader.reader.SearchExcerpt
 
+internal val ReaderListInset = 12.dp
+
+@Composable
+internal fun ReaderListHeader(title: Int, exit: Int, onExit: () -> Unit, enabled: Boolean = true) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = ReaderListInset), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        TextButton(onClick = onExit, enabled = enabled) { Text(stringResource(exit)) }
+    }
+}
+
 @Composable
 internal fun BookmarkList(model: ReaderModel, state: LazyListState, jump: (Long) -> Unit) {
     val bookmarks by model.bookmarks.collectAsState()
-    if (bookmarks.isEmpty()) Text(stringResource(R.string.no_bookmarks))
-    else LazyColumn(Modifier.fillMaxSize().testTag("bookmark-list"), state = state) {
+    if (bookmarks.isEmpty()) Text(stringResource(R.string.no_bookmarks), Modifier.padding(horizontal = ReaderListInset))
+    else LazyColumn(Modifier.fillMaxSize().testTag("bookmark-list"), state = state,
+        contentPadding = PaddingValues(horizontal = ReaderListInset)) {
         items(bookmarks, key = { it.position }) { bookmark ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(bookmark.excerpt.ifEmpty { stringResource(R.string.body_position, bookmark.position) },
-                    Modifier.weight(1f).clickable(enabled = !model.busy) { jump(bookmark.position) }.padding(vertical = 12.dp),
+                    Modifier.weight(1f).clickable(enabled = !model.busy) { jump(bookmark.position) }.padding(vertical = 10.dp),
                     maxLines = 3)
                 TextButton(onClick = { model.removeBookmark(bookmark) }) { Text(stringResource(R.string.delete)) }
             }
+            HorizontalDivider()
         }
     }
 }
@@ -62,23 +74,18 @@ internal fun SearchDialog(model: ReaderModel, listState: LazyListState, jump: (I
             model.startSearch()
         }
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.body_search), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = { keyboard?.hide(); exit() }, enabled = !model.busy) {
-                        Text(stringResource(R.string.exit_search))
-                    }
-                }
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ReaderListHeader(R.string.body_search, R.string.exit_search, { keyboard?.hide(); exit() }, enabled = !model.busy)
                 OutlinedTextField(model.searchDraft, model::editSearch, label = { Text(stringResource(R.string.keyword)) },
-                    modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = ReaderListInset).onPreviewKeyEvent { event ->
                         if (event.key == Key.Enter || event.key == Key.NumPadEnter) {
                             if (event.type == KeyEventType.KeyUp) submit()
                             true
                         } else false
                     }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submit() }))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = ReaderListInset), verticalAlignment = Alignment.CenterVertically) {
                     if (model.searching) {
                         TextButton(onClick = model::cancelSearch) { Text(stringResource(R.string.cancel_search)) }
                         LinearProgressIndicator(Modifier.weight(1f))
@@ -92,12 +99,13 @@ internal fun SearchDialog(model: ReaderModel, listState: LazyListState, jump: (I
                         }
                     }
                 }
-                if (model.indexing) Text(stringResource(R.string.search_after_index))
-                model.searchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (model.indexing) Text(stringResource(R.string.search_after_index), Modifier.padding(horizontal = ReaderListInset))
+                model.searchError?.let { Text(it, Modifier.padding(horizontal = ReaderListInset), color = MaterialTheme.colorScheme.error) }
                 if (results != null) {
-                    if (results.size == 0) Text(stringResource(R.string.no_more_matches))
-                    Row(Modifier.weight(1f).fillMaxWidth()) {
-                        LazyColumn(Modifier.weight(1f).fillMaxHeight().testTag("search-results"), state = listState) {
+                    if (results.size == 0) Text(stringResource(R.string.no_more_matches), Modifier.padding(horizontal = ReaderListInset))
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(Modifier.fillMaxSize().testTag("search-results"), state = listState,
+                            contentPadding = PaddingValues(horizontal = ReaderListInset)) {
                             items(results.size, key = { results[it] }) { index ->
                                 val offset = results[index]
                                 val chapter = model.chapters.getOrNull(currentChapterIndex(model.chapters, offset))
@@ -105,7 +113,7 @@ internal fun SearchDialog(model: ReaderModel, listState: LazyListState, jump: (I
                                     value = model.searchExcerpt(results, index)
                                 }
                                 Column(Modifier.fillMaxWidth().testTag("search-match-$index").clickable(enabled = !model.busy) { jump(index) }
-                                    .padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    .padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(chapter?.displayTitle(model.isEpub) ?: stringResource(R.string.body),
                                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -122,7 +130,7 @@ internal fun SearchDialog(model: ReaderModel, listState: LazyListState, jump: (I
                                 HorizontalDivider()
                             }
                         }
-                        FastScroll(listState, results.size, stringResource(R.string.search_fast_scroll), "search-fast-scroll")
+                        FastScroll(listState, results.size, stringResource(R.string.search_fast_scroll), "search-fast-scroll", Modifier.align(Alignment.CenterEnd))
                     }
                 }
             }

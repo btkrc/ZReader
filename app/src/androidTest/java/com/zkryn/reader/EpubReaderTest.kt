@@ -425,6 +425,107 @@ class EpubReaderTest {
         }
     }
 
+    @Test fun dragAfterLongPressAndCrossHandleInBothFormatsAndModes() {
+        val firstLine = "春夏秋冬东西南北"
+        val secondLine = "甲乙丙丁"
+        val prior = runBlocking { app.readingPreferences().first() }
+        val db = ShelfDatabase.open(app)
+        try {
+            for (epub in listOf(false, true)) {
+                val format = if (epub) "EPUB" else "TXT"
+                val file = File.createTempFile("selection-", "." + format.lowercase(), app.cacheDir)
+                val uri = Uri.fromFile(file).toString()
+                try {
+                    val lines = listOf(firstLine, secondLine) + List(100) { "测试滚动位置。" }
+                    if (epub) {
+                        val html = "<html xmlns='http://www.w3.org/1999/xhtml'><body>" +
+                            lines.joinToString("") { "<p>$it</p>" } + "</body></html>"
+                        file.writeBytes(fixture(3, mapOf("OPS/a.xhtml" to html.encodeToByteArray())))
+                    } else file.writeText(lines.joinToString("\n"))
+                    db.books().add(Book(uri, "选区测试", 0, format = format))
+                    for (continuous in listOf(false, true)) {
+                        runBlocking { app.saveReadingPreferences(ReadingPreferences(continuous = continuous,
+                            horizontalMargin = 32, topMargin = 0, indent = 0)) }
+                        ActivityScenario.launch<ReaderActivity>(Intent(app, ReaderActivity::class.java).putExtra("bookUri", uri)).use { scene ->
+                            val tag = if (continuous) "continuous-body" else "paged-body"
+                            ui.waitUntil(15_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+                            if (!continuous) ui.awaitReader()
+                            val bounds = ui.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+                            val origin = IntArray(2)
+                            scene.onActivity { it.findViewById<android.view.View>(android.R.id.content).getLocationOnScreen(origin) }
+                            val x = origin[0] + bounds.left + 32 * app.resources.displayMetrics.density
+                            val y = origin[1] + bounds.top
+                            val unit = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                                22f, app.resources.displayMetrics)
+                            var down = 0L
+                            fun touch(action: Int, dx: Float, dy: Float) {
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (action == 0) down = now
+                                val event = android.view.MotionEvent.obtain(down, now, action, x + dx, y + dy, 0)
+                                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                                try { scene.onActivity { activity -> activity.dispatchTouchEvent(event) } } finally { event.recycle() }
+                            }
+                            touch(0, 4f, 6f)
+                            val hold = android.view.ViewConfiguration.getLongPressTimeout().toLong() + 250
+                            android.os.SystemClock.sleep(hold)
+                            ui.mainClock.advanceTimeBy(hold)
+                            fun waitMenu(visible: Boolean) {
+                                ui.waitUntil(5000) {
+                                    ui.onAllNodesWithText(app.getString(R.string.selection_search))
+                                        .fetchSemanticsNodes().isNotEmpty() == visible
+                                }
+                            }
+                            waitMenu(true)
+                            touch(2, 4 * unit, 6f)
+                            waitMenu(false)
+                            touch(1, 4 * unit, 6f)
+                            val copy = ui.onNodeWithText(app.getString(android.R.string.copy))
+                            waitMenu(true)
+                            // 从首行左手柄拖过右手柄，再越过换行，保留原右端作为锚点。
+                            touch(0, 1f, unit * 1.1f)
+                            touch(2, 7 * unit, unit * 1.1f)
+                            waitMenu(false)
+                            touch(2, 8 * unit, unit * 2.9f)
+                            touch(1, 8 * unit, unit * 2.9f)
+                            waitMenu(true)
+                            copy.performClick()
+                            var copied = ""
+                            scene.onActivity { activity ->
+                                copied = activity.getSystemService(android.content.ClipboardManager::class.java)
+                                    .primaryClip?.getItemAt(0)?.text.toString()
+                            }
+                            assertTrue("$format continuous=$continuous <$copied>",
+                                copied.startsWith("东西南北") && copied.contains(secondLine))
+
+                            waitMenu(false)
+                            // 再次长按，从中段向右扩展，再将右手柄拖回起点左侧。
+                            touch(0, 2.2f * unit, 6f)
+                            android.os.SystemClock.sleep(hold)
+                            ui.mainClock.advanceTimeBy(hold)
+                            waitMenu(true)
+                            touch(2, 6 * unit, 6f)
+                            waitMenu(false)
+                            touch(1, 6 * unit, 6f)
+                            waitMenu(true)
+                            touch(0, 6 * unit, unit * 1.1f)
+                            touch(2, 1f, unit * 1.1f)
+                            waitMenu(false)
+                            touch(1, 1f, unit * 1.1f)
+                            waitMenu(true)
+                            copy.performClick()
+                            scene.onActivity { activity ->
+                                copied = activity.getSystemService(android.content.ClipboardManager::class.java)
+                                    .primaryClip?.getItemAt(0)?.text.toString()
+                            }
+                            assertTrue("$format continuous=$continuous <$copied>",
+                                copied.isNotEmpty() && firstLine.startsWith(copied) && copied.length <= 2)
+                        }
+                    }
+                } finally { db.books().remove(uri); file.delete() }
+            }
+        } finally { db.close(); runBlocking { app.saveReadingPreferences(prior) } }
+    }
+
     private fun fixture(version: Int, overrides: Map<String, ByteArray> = emptyMap()): ByteArray {
         val navigation = if (version == 3) """<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"""
             else """<item id="nav" href="toc.ncx" media-type="application/x-dtbncx+xml"/>"""
