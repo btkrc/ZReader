@@ -26,7 +26,7 @@ class IndexedText(
     private val channel = stream.channel
     private val bytes = channel.size()
     private val recognizer = ChapterRecognizer(rule, globalRules)
-    private val indexVersion = 7
+    private val indexVersion = 8
     private val initialEncoding by lazy {
         if (choice != "自动") choice else {
             val sample = ByteBuffer.allocate(minOf(bytes, 32768L).toInt())

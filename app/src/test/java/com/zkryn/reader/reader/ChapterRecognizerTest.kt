@@ -38,11 +38,26 @@ class ChapterRecognizerTest {
             assertTrue(doc.restore())
             assertEquals(listOf(titles[0], titles[3]), doc.chapters.filter { it.isVolume }.map { it.title })
         }
-        java.io.RandomAccessFile(index, "rw").use { it.writeInt(6) }
+        java.io.RandomAccessFile(index, "rw").use { it.writeInt(7) }
         IndexedText(file.inputStream(), "UTF-8", "", index).use { doc ->
             assertFalse(doc.restore())
             doc.scanUntil(Long.MAX_VALUE)
             assertEquals(titles, doc.chapters.map { it.title })
+        }
+    }
+
+    @Test fun automaticRulesKeepMixedUnitsWithoutSplittingRoundCounter() {
+        val titles = listOf("第一卷 新篇", "第 1 章 出发", "风起海外 第 2 章 海路",
+            "第 3 节 夜色", "第 4 回 合力", "第 5 回归来")
+        val prose = "第三回合即将揭晓。"
+        val source = titles.joinToString("\n") { "$it\n$prose\n" + "普通正文。".repeat(30) }
+        TxtDocument.build(source.byteInputStream(), temp.root, "UTF-8", "").use { doc ->
+            assertEquals(titles, doc.chapters.map { it.title })
+            assertTrue(doc.chapters.first().isVolume)
+            doc.chapters.forEach { assertEquals(source.indexOf(it.title).toLong(), it.offset) }
+        }
+        TxtDocument.build(source.byteInputStream(), temp.root, "UTF-8", "^第三回合.*$").use { doc ->
+            assertTrue(doc.chapters.any { it.title == prose })
         }
     }
 

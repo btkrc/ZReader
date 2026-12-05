@@ -21,6 +21,31 @@ import java.io.File
 import java.nio.charset.Charset
 
 class TxtChapterDeviceTest {
+    @Test fun roundCounterInOriginalMysteriousRevivalStaysInsideChapter() {
+        val sample = "/sdcard/Download/神秘复苏.txt"
+        val inst = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("chapterSample") == sample)
+        val file = File.createTempFile("round-counter-", ".txt", inst.targetContext.cacheDir)
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("cat $sample")).use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            val original = file.readText(Charset.forName("GB18030")).replace("\r\n", "\n").replace('\r', '\n')
+            val prose = "第三回合又将会开始。"
+            val offset = original.indexOf(prose).toLong()
+            assertTrue(offset >= 0)
+            assertTrue(Regex(TxtDocument.DEFAULT_RULE).matches(prose))
+            IndexedText(file.inputStream(), "自动", "").use { book ->
+                book.scanUntil(Long.MAX_VALUE)
+                assertEquals("第0110章 离开的方法", book.chapters.last { it.offset <= offset }.title)
+                assertEquals("第0111章 厉鬼回棺", book.chapters.first { it.offset > offset }.title)
+                assertEquals(prose, book.page(offset, limit = prose.length).text)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun againstOriginalImmortalCultivationNovel() {
         val sample = "/sdcard/Download/凡人修仙传.txt"
         assumeTrue(InstrumentationRegistry.getArguments().getString("chapterSample") == sample)

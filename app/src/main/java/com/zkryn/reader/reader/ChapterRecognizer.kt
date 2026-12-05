@@ -18,7 +18,7 @@ internal class ChapterRecognizer(rule: String, globalRules: List<String>) {
     private val explicit = ChapterRule.compile(rule)?.let { it to Group(null) }
     private val builtIns = listOf(
         Group(Regex(TxtDocument.DEFAULT_RULE)),
-        Group(Regex("""^(?:第\s*[$digits]+\s*[章節回卷部篇話集]|(?i:episode|part|book)\s+[$digits]+).*""")),
+        Group(Regex("""^(?:第\s*[$digits]+\s*[章节節回卷部篇話集]|(?i:episode|part|book)\s+[$digits]+).*""")),
         Group(Regex("""^[0-9０-９]{1,6}[.、:：]\s*\S.{0,60}$"""), adaptive = true)
     )
     private val rules = if (explicit != null) emptyList() else globalRules.distinct().take(32).mapNotNull { text ->
@@ -74,6 +74,8 @@ internal class ChapterRecognizer(rule: String, globalRules: List<String>) {
         val heading = numberedPrefix.find(title)
         val prefixed = if (heading == null && explicit == null && '第' in title) prefixedHeading.matchEntire(title) else null
         val tail = prefixed?.groupValues?.get(2) ?: if (heading == null) title else title.substring(heading.range.last + 1)
+        // 「回合」是一个计数单位。独立的「回」仍可接无空格标题，显式规则仍可匹配原行。
+        if (heading?.groupValues?.get(1) == "回" && tail.startsWith('合')) return
         val label = tail.trimStart()
         val volume = heading?.groupValues?.get(1) == "卷"
         val nestedChapter = if (volume) chapterAfterVolume.find(label) else null

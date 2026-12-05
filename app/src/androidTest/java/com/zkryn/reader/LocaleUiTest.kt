@@ -137,7 +137,7 @@ class LocaleUiTest {
 
     @Test fun aboutAndSupportUseSystemLanguageAndCopyTheDisplayedAddress() = withAppLanguage { manager ->
         val priorTheme = runBlocking { app.themeModes().first() }
-        val address = "0xB697399B5f706A542F6BCfD435F6B1c278833A18"
+        val address = app.getString(R.string.support_eth_address)
         val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName
         try {
             for (chinese in listOf(false, true)) {
