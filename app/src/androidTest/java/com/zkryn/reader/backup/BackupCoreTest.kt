@@ -211,10 +211,19 @@ class BackupCoreTest {
             finally { bitmap.recycle() }
             val expectedImage = image.readBytes()
             ctx.shelfStore.edit { it[stringPreferencesKey("background_file")] = name }
-            ctx.saveReadingPreferences(ReadingPreferences(size = 25))
+            ctx.saveReadingPreferences(ReadingPreferences(size = 24))
             ctx.saveLastBodySearch("PRIVATE-SEARCH-$tag")
             requireNotNull(app.contentResolver.openOutputStream(archive)).close()
+            assertFalse(origin.needsOverwrite(archive))
             origin.export(archive)
+            val oldDigest = ctx.bookFingerprint(archive)
+            assertTrue(origin.needsOverwrite(archive))
+            assertEquals(24, target.preview(archive).incoming.reading.size)
+            ctx.saveReadingPreferences(ReadingPreferences(size = 25))
+            assertTrue(runCatching { origin.export(archive) }.isFailure)
+            assertEquals(oldDigest, ctx.bookFingerprint(archive))
+            origin.export(archive, overwrite = true)
+            assertNotEquals(oldDigest, ctx.bookFingerprint(archive))
             val file = File(root, "export.zip")
             app.contentResolver.openInputStream(archive)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
             java.util.zip.ZipFile(file).use { zip ->
@@ -228,6 +237,7 @@ class BackupCoreTest {
             ctx.saveReadingPreferences(ReadingPreferences(size = 17))
             ctx.saveLastBodySearch("本机搜索")
             val preview = target.preview(archive)
+            assertEquals(25, preview.incoming.reading.size)
             assertEquals(setOf(id), preview.plan.newBooks)
             val empty = db("b")
             try { assertTrue(empty.books().list().isEmpty()) } finally { empty.close() }

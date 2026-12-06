@@ -330,7 +330,13 @@ SPDX-License-Identifier: GPL-3.0-only
     <string name="backup_conflicts">恢复前需解决 %1$d 项冲突。请检查书籍身份、版本、编码或章节规则数量。</string>
     <string name="backup_trust_rules">我信任此备份，并同意导入其自定义章节规则。</string>
     <string name="backup_export_done">已导出备份。</string>
-    <string name="backup_export_failed">无法导出。请选择新文件并检查剩余空间。</string>
+    <string name="backup_export_failed">无法写入或校验备份文件。</string>
+    <string name="backup_export_permission">没有读取或写入所选备份的权限。</string>
+    <string name="backup_export_space">存储空间不足，无法导出备份。</string>
+    <string name="backup_export_unsupported">无法覆盖此文件。请选择可写的有效 ZReader 备份，或新建文件。</string>
+    <string name="backup_export_rollback_failed">写入失败，且无法恢复旧备份。所选文件可能已损坏。</string>
+    <string name="backup_export_replace">替换备份</string>
+    <string name="backup_export_replace_notice">用当前数据生成的新备份替换所选备份？</string>
     <string name="backup_read_failed">无法读取备份。请检查文件、格式版本及访问权限。</string>
     <string name="backup_restore_done">备份已恢复。</string>
     <string name="backup_restore_failed">无法恢复。请重新打开备份并确认最新预览。</string>

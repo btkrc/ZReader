@@ -48,11 +48,22 @@ internal class BackupModel(private val app: Application) : AndroidViewModel(app)
     var revision by mutableIntStateOf(0)
         private set
     private var source: Uri? = null
+    var overwriteTarget by mutableStateOf<Uri?>(null)
+        private set
 
     fun cancel() { if (!committing) task?.cancel() }
     fun dismissPreview() { preview = null; source = null }
     fun export(uri: Uri) = run(R.string.backup_export_failed) {
-        service.export(uri)
+        if (service.needsOverwrite(uri)) overwriteTarget = uri else writeExport(uri, false)
+    }
+    fun dismissOverwrite() { overwriteTarget = null }
+    fun confirmOverwrite() {
+        val uri = overwriteTarget ?: return
+        dismissOverwrite()
+        run(R.string.backup_export_failed) { writeExport(uri, true) }
+    }
+    private suspend fun writeExport(uri: Uri, overwrite: Boolean) {
+        service.export(uri, overwrite) { committing = true }
         message = app.getString(R.string.backup_export_done)
     }
     fun inspect(uri: Uri) = run(R.string.backup_read_failed) {
@@ -204,6 +215,19 @@ internal fun BackupPage(model: BackupModel, close: () -> Unit) {
             else TextButton(onClick = close, enabled = !model.busy) { Text(stringResource(R.string.close)) }
         }
     )
+    if (model.overwriteTarget != null) {
+        AlertDialog(
+            onDismissRequest = model::dismissOverwrite,
+            title = { Text(stringResource(R.string.backup_export_replace)) },
+            text = { Text(stringResource(R.string.backup_export_replace_notice)) },
+            confirmButton = {
+                TextButton(onClick = model::confirmOverwrite) { Text(stringResource(R.string.backup_export_replace)) }
+            },
+            dismissButton = {
+                TextButton(onClick = model::dismissOverwrite) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
     model.preview?.let { preview ->
         var trusted by remember(preview.archiveSha) { mutableStateOf(false) }
         AlertDialog(

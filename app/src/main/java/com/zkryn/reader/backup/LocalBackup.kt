@@ -11,6 +11,12 @@ package com.zkryn.reader.backup
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.OsConstants
+import com.zkryn.reader.R
+import com.zkryn.reader.UserMessage
 import com.zkryn.reader.data.*
 import com.zkryn.reader.ui.bookshelf.backgroundLock
 import com.zkryn.reader.ui.bookshelf.decodeShelfBackground
@@ -85,8 +91,43 @@ internal class LocalBackup(private val context: Context,
         catch (_: IllegalArgumentException) { null }
     }
 
-    // 调用者传入 ACTION_CREATE_DOCUMENT 本次新建的目标；临时归档校验完毕才打开输出流。
-    suspend fun export(destination: Uri) = work { folder, db, job ->
+    suspend fun needsOverwrite(destination: Uri): Boolean = withContext(Dispatchers.IO) {
+        exportErrors { !destinationIsEmpty(destination) }
+    }
+
+    private fun destinationIsEmpty(destination: Uri): Boolean {
+        require(destination.scheme == "content")
+        val size = resolver.query(destination, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0).takeIf { value -> value >= 0 } else null
+        }
+        if (size != null && size > 0) return false
+        val empty = try { resolver.openInputStream(destination)?.use { it.read() == -1 } }
+            catch (e: SecurityException) { if (size == 0L) true else throw e }
+        return empty ?: if (size == 0L) true else throw UserMessage(R.string.backup_export_unsupported)
+    }
+
+    private fun isNoSpace(error: Throwable): Boolean = generateSequence(error) { it.cause }.any {
+        it is ErrnoException && it.errno == OsConstants.ENOSPC ||
+            it is IOException && it.message?.let { message ->
+                message.contains("ENOSPC") || message.contains("No space left on device", ignoreCase = true)
+            } == true
+    }
+
+    private inline fun <T> exportErrors(block: () -> T): T = try {
+        block()
+    } catch (e: SecurityException) {
+        throw UserMessage(R.string.backup_export_permission, e)
+    } catch (e: IOException) {
+        if (e !is UserMessage && isNoSpace(e)) throw UserMessage(R.string.backup_export_space, e)
+        throw e
+    }
+
+    suspend fun export(destination: Uri, overwrite: Boolean = false, onWrite: () -> Unit = {}) = exportErrors {
+        work { folder, db, job -> exportArchive(destination, overwrite, onWrite, folder, db, job) }
+    }
+
+    private suspend fun exportArchive(destination: Uri, overwrite: Boolean, onWrite: () -> Unit,
+        folder: File, db: ShelfDatabase, job: Job) {
         require(destination.scheme == "content")
         val (snapshot, settings) = snapshotLock {
             val snap = db.runInTransaction(Callable { db.snapshot() })
@@ -100,10 +141,10 @@ internal class LocalBackup(private val context: Context,
             snap to prefs.copy(image = digest)
         }
         val destinationId = context.safDocumentUri(destination)?.let(::safBookId)
-        require(snapshot.books.none { b ->
+        if (snapshot.books.any { b ->
             val uri = b.fileUri
             uri == destination || destinationId != null && uri?.let(context::safDocumentUri)?.let(::safBookId) == destinationId
-        })
+        }) throw UserMessage(R.string.backup_export_unsupported)
         val ids = snapshot.ids.groupBy { it.bookUri }
         val records = snapshot.books.map { b ->
             val all = ids.getValue(b.uri)
@@ -142,21 +183,59 @@ internal class LocalBackup(private val context: Context,
         val zip = File(folder, "export.zip")
         BackupZip.pack(zip, files, checkpoint(job))
         unpack(zip, folder, job)
-        // 即使提供方把 CREATE_DOCUMENT 指向已有文档，也不覆盖非空内容。
-        val empty = try { resolver.openInputStream(destination)?.use { it.read() == -1 } }
-            catch (_: SecurityException) { null }
-        if (empty == null) {
-            val size = resolver.query(destination, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use {
-                if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
+        val previous = if (destinationIsEmpty(destination)) null else {
+            if (!overwrite) throw UserMessage(R.string.backup_export_unsupported)
+            val oldFolder = File(folder, "previous").apply { check(mkdir()) }
+            val old = File(oldFolder, "source.zip")
+            try {
+                stage(destination, oldFolder, job)
+            } catch (e: IllegalArgumentException) {
+                throw UserMessage(R.string.backup_export_unsupported, e)
+            } catch (e: IOException) {
+                if (isNoSpace(e) || e is FileNotFoundException) throw e
+                throw UserMessage(R.string.backup_export_unsupported, e)
             }
-            require(size == 0L)
-        } else require(empty)
-        val expected = requireNotNull(resolver.openOutputStream(destination, "wt")).use { output ->
-            zip.inputStream().use { it.transfer(64L * MIB, output, checkpoint(job)) }
+            old
         }
-        val readback = try { resolver.openInputStream(destination) } catch (_: SecurityException) { null }
-        readback?.use { check(it.transfer(64L * MIB, checkpoint = checkpoint(job)) == expected) }
-        Unit
+        if (DocumentsContract.isDocumentUri(context, destination)) {
+            val flags = DocumentsContract.Document.COLUMN_FLAGS
+            val writable = resolver.query(destination, arrayOf(flags), null, null, null)?.use {
+                if (it.moveToFirst() && !it.isNull(0)) it.getInt(0) and DocumentsContract.Document.FLAG_SUPPORTS_WRITE != 0
+                else null
+            }
+            if (writable == false) throw UserMessage(R.string.backup_export_unsupported)
+        }
+        job.ensureActive()
+        withContext(Dispatchers.Main.immediate) { onWrite() }
+        withContext(NonCancellable) {
+            var started = false
+            try {
+                writeBackup(destination, zip, verify = previous != null) { started = true }
+            } catch (failure: Exception) {
+                if (started && previous != null) {
+                    try {
+                        writeBackup(destination, previous, verify = true)
+                    } catch (rollback: Exception) {
+                        failure.addSuppressed(rollback)
+                        throw UserMessage(R.string.backup_export_rollback_failed, failure)
+                    }
+                }
+                throw failure
+            }
+        }
+    }
+
+    private fun writeBackup(destination: Uri, archive: File, verify: Boolean, onOpen: () -> Unit = {}) {
+        val output = try { resolver.openOutputStream(destination, "wt") }
+            catch (e: UnsupportedOperationException) { throw UserMessage(R.string.backup_export_unsupported, e) }
+        val expected = (output ?: throw IOException("未能打开备份输出流")).use {
+            onOpen()
+            archive.inputStream().use { input -> input.transfer(64L * MIB, it) }
+        }
+        val input = try { resolver.openInputStream(destination) }
+            catch (e: SecurityException) { if (verify) throw e else null }
+        if (input == null && verify ||
+            input?.use { it.transfer(64L * MIB) != expected } == true) throw IOException("备份回读校验失败")
     }
 
     private suspend fun preview(data: BackupData, sha: String, db: ShelfDatabase, folder: File, job: Job): BackupPreview {
