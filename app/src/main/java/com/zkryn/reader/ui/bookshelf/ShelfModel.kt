@@ -79,8 +79,11 @@ class ShelfModel(app: Application) : AndroidViewModel(app) {
     }
     var entries by mutableStateOf(emptyList<ShelfEntry>())
         private set
-    var busy by mutableStateOf(true)
-        private set
+    private var initialLoading by mutableStateOf(true)
+    private var updating by mutableStateOf(false)
+    val busy get() = initialLoading || updating
+    private var loaded = false
+    private var resumeCheck: Job? = null
     var message by mutableStateOf<String?>(null)
     internal var sourceToAuthorize by mutableStateOf<Book?>(null)
         private set
@@ -325,6 +328,29 @@ class ShelfModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refresh() = update { null }
+
+    internal fun refreshOnResume() {
+        if (lock.isLocked || resumeCheck?.isCompleted == false) return
+        if (!loaded) {
+            refresh()
+            return
+        }
+        resumeCheck = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val snapshot = shelfWriteLock.withLock {
+                        RestoreAccess.requireWritable()
+                        repository.shelfBooks()
+                    }
+                    checkAndPublish(snapshot)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                android.util.Log.w("ShelfModel", "后台书架检查失败", error)
+            }
+        }
+    }
     internal fun clearInvalid(confirmed: Set<String>) = update {
         getApplication<Application>().getString(R.string.backup_invalid_removed, repository.removeInvalid(confirmed))
     }
@@ -352,18 +378,49 @@ class ShelfModel(app: Application) : AndroidViewModel(app) {
         getApplication<Application>().getString(R.string.source_deleted_and_removed)
     }
 
+    // SAF 探测在锁外执行，发布前核对书架快照，防止恢复或关联操作期间提交旧数据。
+    private suspend fun checkAndPublish(snapshot: List<Book>): Boolean {
+        val job = currentCoroutineContext().job
+        val checked = repository.checkSources(snapshot) { job.ensureActive() }
+        return shelfWriteLock.withLock {
+            RestoreAccess.requireWritable()
+            val current = repository.shelfBooks()
+            if (current.size != checked.size) return@withLock false
+            val byUri = checked.associateBy { it.book.uri }
+            val latest = current.map { book ->
+                val status = byUri[book.uri] ?: return@withLock false
+                if (status.book.fileUri != book.fileUri) return@withLock false
+                // 保留探测期间写入的标题、排序及阅读进度。
+                if (status.book == book) status else status.copy(book = book)
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (entries != latest) entries = latest
+                loaded = true
+            }
+            true
+        }
+    }
+
     private fun update(operation: () -> String?) {
         viewModelScope.launch {
             lock.withLock {
-                busy = true
+                resumeCheck?.cancel()
+                updating = true
                 try {
-                    val (result, latest) = withContext(Dispatchers.IO) {
-                        shelfWriteLock.withLock {
+                    val result = withContext(Dispatchers.IO) {
+                        val (result, snapshot) = shelfWriteLock.withLock {
                             RestoreAccess.requireWritable()
-                            operation() to repository.list()
+                            operation() to repository.shelfBooks()
                         }
+                        var current = snapshot
+                        while (!checkAndPublish(current)) {
+                            current = shelfWriteLock.withLock {
+                                RestoreAccess.requireWritable()
+                                repository.shelfBooks()
+                            }
+                        }
+                        result
                     }
-                    entries = latest
                     if (result != null) message = result
                 } catch (error: CancellationException) {
                     throw error
@@ -372,7 +429,8 @@ class ShelfModel(app: Application) : AndroidViewModel(app) {
                 } catch (error: Exception) {
                     message = getApplication<Application>().getString(R.string.shelf_operation_failed, getApplication<Application>().failureText(error, R.string.try_again))
                 } finally {
-                    busy = false
+                    initialLoading = false
+                    updating = false
                 }
             }
         }

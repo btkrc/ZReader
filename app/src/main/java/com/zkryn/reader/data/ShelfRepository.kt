@@ -100,9 +100,16 @@ class ShelfRepository(private val context: Context) {
         return book.takeIf { sourceStatus(it, SafBookGrants(resolver)).problem == null }
     }
 
-    fun list(): List<ShelfEntry> {
+    fun list(): List<ShelfEntry> = checkSources(shelfBooks())
+
+    internal fun shelfBooks(): List<Book> = books.list()
+
+    internal fun checkSources(snapshot: List<Book>, checkpoint: () -> Unit = {}): List<ShelfEntry> {
         val grants = SafBookGrants(resolver)
-        return books.list().map { sourceStatus(it, grants) }
+        return snapshot.map {
+            checkpoint()
+            sourceStatus(it, grants)
+        }
     }
 
     internal fun sourceStatus(bookUri: String): ShelfEntry? =

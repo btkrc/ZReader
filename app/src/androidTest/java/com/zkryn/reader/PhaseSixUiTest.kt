@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.zkryn.reader.data.Book
 import com.zkryn.reader.data.ShelfDatabase
 import com.zkryn.reader.data.ShelfRepository
+import com.zkryn.reader.backup.shelfWriteLock
 import com.zkryn.reader.ui.reader.ReaderActivity
 import com.zkryn.reader.ui.reader.ReadingPreferences
 import com.zkryn.reader.ui.reader.ReadingRangeKey
@@ -41,6 +42,42 @@ import java.io.File
 class PhaseSixUiTest {
     @get:Rule val ui = createEmptyComposeRule()
     private val app get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun foregroundShelfCheckKeepsExistingShelfInteractiveWhileWriterHoldsLock() {
+        val file = File.createTempFile("shelf-resume-", ".txt", app.cacheDir)
+        val uri = Uri.fromFile(file).toString()
+        val db = ShelfDatabase.open(app)
+        val title = "书架前台测试 ${file.name}"
+        val renamed = "$title 已重命名"
+        try {
+            db.books().add(Book(uri, title, System.currentTimeMillis()))
+            ActivityScenario.launch(MainActivity::class.java).use { scene ->
+                val grid = ui.onNodeWithTag("shelf-grid")
+                fun waitForTitle(value: String) = ui.waitUntil(15_000) {
+                    ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()
+                }
+                ui.waitUntil(15_000) { ui.onAllNodesWithTag("shelf-grid").fetchSemanticsNodes().isNotEmpty() }
+                grid.performScrollToNode(hasText(title))
+                scene.moveToState(Lifecycle.State.CREATED)
+                runBlocking { shelfWriteLock.lock() }
+                try {
+                    db.books().rename(uri, renamed)
+                    scene.moveToState(Lifecycle.State.RESUMED)
+                    ui.onNodeWithTag("shelf-loading").assertDoesNotExist()
+                    ui.onNodeWithText(title).assertExists()
+                    ui.onNode(hasText(app.getString(R.string.shelf_import)) and hasClickAction()).assertIsEnabled()
+                } finally {
+                    shelfWriteLock.unlock()
+                }
+                waitForTitle(renamed)
+                ui.onNodeWithText(title).assertDoesNotExist()
+            }
+        } finally {
+            db.books().remove(uri)
+            db.close()
+            file.delete()
+        }
+    }
 
     @Test fun readOnlySourceKeepsFileAndShelfEntry() {
         val arguments = InstrumentationRegistry.getArguments()

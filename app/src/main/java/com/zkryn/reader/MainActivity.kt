@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (recoveryOnly) return
         ReaderCache.from(this).scheduleCheck(applicationContext)
-        if (!checkingStartup) shelf.refresh()
+        if (!checkingStartup) shelf.refreshOnResume()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

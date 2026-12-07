@@ -193,7 +193,7 @@ internal fun BookshelfScreen(model: ShelfModel, backup: BackupModel) {
             Column(panel) {
                 ShelfToolbar(sort, model::chooseSort, !model.busy, { importing = true }, { settings = true },
                     onPanel = bitmap != null)
-                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("shelf-loading"))
                 if (books.isEmpty() && !model.busy) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.bookshelf_empty)) }
                 } else {
