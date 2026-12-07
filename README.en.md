@@ -6,15 +6,15 @@
 
 ZReader is a lightweight, open-source Android reader for local TXT and EPUB files. It runs entirely offline and is designed for readers who value a high-quality reading experience and software security.
 
-### Independently developed Chinese typesetting engine
+**Independently developed Chinese typesetting engine**
 
 Designed for long novels, the engine handles text layout, punctuation compression, Chinese line-breaking rules, dynamic character spacing, and page alignment. It balances typesetting quality, performance, and efficient use of screen space.
 
-### Content-based book identification
+**Content-based book identification**
 
 ZReader identifies books by their SHA-256 file fingerprints, so their identity is independent of filenames and storage paths. As long as the file contents stay the same, you can relink books after renaming them, moving them, or transferring them to another device and keep your reading progress and bookmarks. Built-in local backup and restore lets you carry your reading history across devices and file locations.
 
-### Fully offline and in control of your data
+**Fully offline and in control of your data**
 
 ZReader requests no network permission and has no ads, tracking, online book sources, or cloud services. Its source code is public, and all reading data stays on your device without relying on third-party online services.
 
