@@ -4,28 +4,32 @@
 
 ## About ZReader
 
-ZReader is a lightweight, open-source Android reader for local TXT and EPUB files. It runs entirely offline and is designed for an exceptional Chinese reading experience.
+ZReader is a lightweight, open-source Android reader for local TXT and EPUB files. It runs entirely offline and is designed for readers who value a high-quality reading experience and software security.
 
-Its independently developed Chinese typesetting engine handles text layout, punctuation at line breaks, character spacing, and page alignment. Built for long novels, it balances typography, performance, and efficient use of screen space.
+### Independently developed Chinese typesetting engine
 
-Built-in local backup and restore lets you move your bookshelf, reading progress, bookmarks, and preferences between devices. File fingerprints help relink books to their saved reading data even after the files are renamed or moved to a different folder.
+Designed for long novels, the engine handles text layout, punctuation compression, Chinese line-breaking rules, dynamic character spacing, and page alignment. It balances typesetting quality, performance, and efficient use of screen space.
 
-ZReader requires no network permission and has no ads, tracking, online book sources, or cloud services. Your books and reading data stay on your device, under your control.
+### Content-based book identification
 
-Precise typography, smooth interactions, and a minimalist design keep the focus on reading.
+ZReader identifies books by their SHA-256 file fingerprints, so their identity is independent of filenames and storage paths. As long as the file contents stay the same, you can relink books after renaming them, moving them, or transferring them to another device and keep your reading progress and bookmarks. Built-in local backup and restore lets you carry your reading history across devices and file locations.
+
+### Fully offline and in control of your data
+
+ZReader requests no network permission and has no ads, tracking, online book sources, or cloud services. Its source code is public, and all reading data stays on your device without relying on third-party online services.
 
 Bringing reading back to its essentials.
 
 ## Seamless migration and data recovery
 
-ZReader has a built-in local backup and restore system that lets you move your reading data between devices and relink books from new locations.
+ZReader's independently designed local backup and restore system lets you preserve your reading history and transfer it across devices, even when your books are stored in different locations.
 
-- **Reading data migration** covers bookshelf records, reading progress, bookmarks, preferences, custom chapter rules, and the bookshelf background.
-- **SHA-256 file fingerprints** match books by content, so ZReader can relink the original files after they are renamed or moved.
-- **Automatic batch relinking** matches books in a local folder you authorize after restoring a backup, saving you from importing them one at a time.
+- **Full backup and restore** covers bookshelf records, reading progress, bookmarks, preferences, custom chapter rules, and the bookshelf background.
+- **Automatic batch relinking** matches your books after restore once you grant access to the folder containing them, so you can relink them all at once.
+- **Reading data retention** preserves progress and bookmarks even when the original book files are temporarily unavailable.
 - **Protection against duplicate restores** prevents duplicate books and bookmarks and preserves existing reading progress on the device.
-- **Transactional restore** uses integrity checks, a persistent transaction log, and rollback on failure to keep data consistent.
-- **Fully offline** backup and restore requires no account, cloud service, or network connection. You manage the backup files yourself.
+- **Safe backup replacement** supports overwriting an existing valid backup, with integrity checks and a rollback mechanism for write failures.
+- **Transactional restore** uses a persistent transaction log and rollback on failure to keep data consistent during restore.
 
 Keep your original book files and a backup to carry your reading history forward when you switch devices, reinstall the app, or reorganize your books.
 
