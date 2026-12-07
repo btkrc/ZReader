@@ -56,7 +56,10 @@ class PhaseSixUiTest {
                 fun waitForTitle(value: String) = ui.waitUntil(15_000) {
                     ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()
                 }
-                ui.waitUntil(15_000) { ui.onAllNodesWithTag("shelf-grid").fetchSemanticsNodes().isNotEmpty() }
+                ui.waitUntil(15_000) {
+                    ui.onAllNodesWithTag("shelf-grid").fetchSemanticsNodes().isNotEmpty() &&
+                        ui.onAllNodesWithTag("shelf-loading").fetchSemanticsNodes().isEmpty()
+                }
                 grid.performScrollToNode(hasText(title))
                 scene.moveToState(Lifecycle.State.CREATED)
                 runBlocking { shelfWriteLock.lock() }

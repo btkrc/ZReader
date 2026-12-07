@@ -38,8 +38,10 @@ class MainActivity : ComponentActivity() {
     private val shelf: ShelfModel by viewModels()
     private val backup: com.zkryn.reader.ui.bookshelf.BackupModel by viewModels()
     private var checkingStartup by mutableStateOf(false)
+    private var openingStartupReader by mutableStateOf(false)
 
     override fun onResume() {
+        openingStartupReader = false
         super.onResume()
         if (recoveryOnly) return
         ReaderCache.from(this).scheduleCheck(applicationContext)
@@ -61,12 +63,14 @@ class MainActivity : ComponentActivity() {
                     bars.isAppearanceLightStatusBars = !night
                     bars.isAppearanceLightNavigationBars = !night
                 }
-                if (checkingStartup) Surface(Modifier.fillMaxSize()) {} else BookshelfScreen(shelf, backup)
+                if (checkingStartup) Surface(Modifier.fillMaxSize()) {}
+                else BookshelfScreen(shelf, backup, showLoadingIndicator = !openingStartupReader)
             }
         }
         if (checkingStartup) lifecycleScope.launch {
             val book = shelf.startupBook()
             lifecycle.withResumed {
+                openingStartupReader = book != null
                 checkingStartup = false
                 if (book == null) shelf.refresh() else startActivity(
                     Intent(this@MainActivity, ReaderActivity::class.java)

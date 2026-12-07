@@ -91,7 +91,7 @@ private object AuthorizeLocalDocument : ActivityResultContract<Uri?, Pair<Uri?, 
 }
 
 @Composable
-internal fun BookshelfScreen(model: ShelfModel, backup: BackupModel) {
+internal fun BookshelfScreen(model: ShelfModel, backup: BackupModel, showLoadingIndicator: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var opening by remember { mutableStateOf(false) }
@@ -193,7 +193,9 @@ internal fun BookshelfScreen(model: ShelfModel, backup: BackupModel) {
             Column(panel) {
                 ShelfToolbar(sort, model::chooseSort, !model.busy, { importing = true }, { settings = true },
                     onPanel = bitmap != null)
-                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("shelf-loading"))
+                if (model.busy && showLoadingIndicator) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().testTag("shelf-loading"))
+                }
                 if (books.isEmpty() && !model.busy) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.bookshelf_empty)) }
                 } else {
