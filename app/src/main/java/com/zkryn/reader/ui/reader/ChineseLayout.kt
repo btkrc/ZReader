@@ -46,7 +46,7 @@ internal class ChineseLayout(
     internal data class Shape(
         val text: String, val paint: TextPaint, val layout: StaticLayout?, val advance: Float,
         val leftSpace: Float, val rightSpace: Float, val above: Float, val below: Float,
-        val ink: Int? = null, val image: Bitmap? = null
+        val ink: Int? = null, val image: Bitmap? = null, val punctuationBounds: Rect? = null
     )
     internal data class UnitRun(val from: Int, val end: Int, val text: String, val shape: Shape, val han: Boolean, val western: Boolean)
     internal data class Placed(val shape: Shape, val x: Float)
@@ -121,7 +121,15 @@ internal class ChineseLayout(
             (advance - bounds.right).coerceIn(0f, slack),
             maxOf(-metrics.ascent, -(layout?.getLineAscent(0) ?: 0).toFloat(), -bounds.top.toFloat()),
             maxOf(metrics.descent, (layout?.getLineDescent(0) ?: 0).toFloat(), bounds.bottom.toFloat()),
-            style?.color
+            style?.color,
+            punctuationBounds = bounds.takeIf {
+                !it.isEmpty && when (Character.getType(text.codePointAt(0))) {
+                    Character.OTHER_PUNCTUATION.toInt(), Character.START_PUNCTUATION.toInt(),
+                    Character.END_PUNCTUATION.toInt(), Character.INITIAL_QUOTE_PUNCTUATION.toInt(),
+                    Character.FINAL_QUOTE_PUNCTUATION.toInt(), Character.DASH_PUNCTUATION.toInt() -> true
+                    else -> false
+                }
+            }
         ).also { if (styledKey == null) shapes.put(key, it) else epubShapes.put(styledKey, it) }
     }
 
@@ -174,14 +182,24 @@ internal class ChineseLayout(
             var first = 0
             while (first < units.size) {
                 val origin = if (first == 0) originFirst else 0f
-                fun gap(a: UnitRun, b: UnitRun): Float = tracking + if (a.han && b.western || a.western && b.han) mixed else 0f
                 fun left(n: Int) = if (n == first) 0f else units[n].shape.leftSpace
                 fun advance(n: Int) = units[n].shape.let { it.advance - minOf(it.advance / 2, left(n) + it.rightSpace) }
+                fun gap(n: Int): Float {
+                    val before = units[n - 1]
+                    val after = units[n]
+                    val base = tracking + if (before.han && after.western || before.western && after.han) mixed else 0f
+                    val inkBefore = before.shape.punctuationBounds ?: return base
+                    val inkAfter = after.shape.punctuationBounds ?: return base
+                    if (!isCompressiblePunctuation(before.text[0]) && !isCompressiblePunctuation(after.text[0])) return base
+                    // 用实际字形边界计算压缩后的净间距，并将补偿计入三处相同的字符推进。
+                    val inkGap = advance(n - 1) + left(n - 1) - left(n) + base + inkAfter.left - inkBefore.right
+                    return base + (size / 16f - inkGap).coerceAtLeast(0f)
+                }
                 var x = origin
                 var limit = first
                 var legal = first
                 while (limit < units.size) {
-                    val added = advance(limit) + if (limit > first) gap(units[limit - 1], units[limit]) else 0f
+                    val added = advance(limit) + if (limit > first) gap(limit) else 0f
                     if (limit > first && x + added > width) break
                     x += added
                     limit++
@@ -196,7 +214,7 @@ internal class ChineseLayout(
                 for (n in first until limit) {
                     natural += advance(n)
                     if (n > first) {
-                        natural += gap(units[n - 1], units[n])
+                        natural += gap(n)
                         if (expandable(units[n - 1], units[n])) slots++
                     }
                 }
@@ -207,7 +225,7 @@ internal class ChineseLayout(
                 var below = 0f
                 for (n in first until limit) {
                     val run = units[n]
-                    if (n > first) x += gap(units[n - 1], run) + if (expandable(units[n - 1], run)) stretch else 0f
+                    if (n > first) x += gap(n) + if (expandable(units[n - 1], run)) stretch else 0f
                     placed.add(Placed(run.shape, x - left(n)))
                     above = maxOf(above, run.shape.above)
                     below = maxOf(below, run.shape.below)

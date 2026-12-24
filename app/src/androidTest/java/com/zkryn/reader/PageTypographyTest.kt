@@ -15,6 +15,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PageTypographyTest {
+    @Test fun adjacentPunctuationKeepsAnInkGapAcrossFontsAndLineWidths() {
+        val pairs = listOf("’！", "”？", "，。", "《〈", "（“", "……！")
+        val raw = pairs.joinToString("") { "山河清风${it}明月长夜" }.repeat(4)
+        for (size in listOf(20, 22, 26)) for (family in listOf(0, 2)) {
+            val engine = ChineseLayout(ReadingPreferences(family = family, indent = 0), size.toFloat(), 0f, 0f, 0f)
+            for (width in listOf(size * 9, size * 120)) {
+                val rows = engine.plan(raw, false, emptyList(), width).rows
+                assertEquals(raw, rows.flatMap { it.runs }.joinToString("") { it.shape.text })
+                val verified = mutableSetOf<String>()
+                for (row in rows) for ((a, b) in row.runs.zipWithNext()) {
+                    val pair = a.shape.text + b.shape.text
+                    if (pair !in pairs) continue
+                    val before = android.graphics.Rect()
+                    val after = android.graphics.Rect()
+                    a.shape.paint.getTextBounds(a.shape.text, 0, a.shape.text.length, before)
+                    b.shape.paint.getTextBounds(b.shape.text, 0, b.shape.text.length, after)
+                    if (before.isEmpty || after.isEmpty) continue
+                    val gap = b.x + after.left - a.x - before.right
+                    assertTrue("标点 $pair 字号=$size 字体=$family 宽度=$width 间距=$gap", gap >= size / 16f - .01f)
+                    verified.add(pair)
+                }
+                if (width == size * 120) assertEquals(pairs.toSet(), verified)
+            }
+        }
+    }
+
     @Test fun txtHeadingStartsAtLeftAndWrapsWithoutChangingBodyIndent() {
         val title = "第一章清风明月山河辽阔"
         val raw = "$title\n　正文开始。"
